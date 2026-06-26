@@ -95,7 +95,7 @@ except ImportError:
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 _LOG_DATEFMT = "%H:%M:%S"
 import tempfile as _tempfile
-_log_dir = Path(_tempfile.gettempdir()) / "hugo-surtitles"
+_log_dir = Path(_tempfile.gettempdir()) / "live-surtitles"
 try:
     _log_dir.mkdir(parents=True, exist_ok=True)
     _log_path = _log_dir / "server.log"

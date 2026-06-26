@@ -22,10 +22,10 @@ echo ============================================================
 taskkill /F /FI "WINDOWTITLE eq Hugo Server*" >nul 2>&1
 
 :: Best-effort: also kill stray python processes from our v5 install.
-:: (Match by command line — only python.exe whose path includes hugo-surtitles-v5.)
+:: (Match by command line — only python.exe whose path includes live-surtitles.)
 :: This is a belt-and-braces guard if the window title was renamed somehow.
 for /f "tokens=2" %%P in ('tasklist /FO TABLE /FI "IMAGENAME eq python.exe" /NH 2^>nul') do (
-    wmic process where "ProcessId=%%P" get CommandLine /value 2^>nul | findstr /I "hugo-surtitles-v5" >nul && taskkill /F /PID %%P >nul 2>&1
+    wmic process where "ProcessId=%%P" get CommandLine /value 2^>nul | findstr /I "live-surtitles" >nul && taskkill /F /PID %%P >nul 2>&1
 )
 
 echo Done.
