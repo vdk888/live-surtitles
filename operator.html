@@ -1,0 +1,1721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surtitles — Operator Panel (v5.7.2-no-leap)</title>
+<style>
+  :root {
+    --bg: #0a0a0f;
+    --surface: #14141e;
+    --border: #2a2a3a;
+    --text: #e0e0e8;
+    --text2: #8888a0;
+    --green: #4cde80;
+    --orange: #f0a040;
+    --red: #f04060;
+    --violet: #667eea;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    padding: 16px;
+  }
+  h1 { font-size: 18px; margin-bottom: 4px; }
+  .subtitle-text { color: var(--text2); font-size: 11px; margin-bottom: 16px; }
+
+  /* Status bar */
+  .status-bar {
+    display: flex;
+    gap: 12px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .status-item {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-size: 12px;
+  }
+  .status-item .label { color: var(--text2); font-size: 10px; text-transform: uppercase; }
+  .status-item .value { font-weight: 600; margin-top: 2px; }
+  .confidence-high { color: var(--green); }
+  .confidence-med { color: var(--orange); }
+  .confidence-low { color: var(--red); }
+
+  /* Controls */
+  .controls {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  button {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 16px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  button:hover { background: #1e1e30; border-color: var(--violet); }
+  button.active { background: var(--violet); border-color: var(--violet); }
+  button.danger:hover { border-color: var(--red); }
+  .key-hint { color: var(--text2); font-size: 10px; margin-left: 4px; }
+
+  /* Current display + GOTO widget side-by-side row (2026-05-10) */
+  .display-row {
+    display: flex;
+    gap: 12px;
+    align-items: stretch;
+    margin-bottom: 16px;
+  }
+  /* Current display — takes most of the width; flex:1 lets it grow,
+     min-width:0 lets long text wrap instead of pushing the row. */
+  .current-display {
+    flex: 1;
+    min-width: 0;
+    background: #000;
+    border: 2px solid var(--border);
+    border-radius: 12px;
+    padding: 24px;
+    text-align: center;
+    min-height: 80px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .current-en { font-size: 20px; font-family: Georgia, serif; color: #fff; }
+  .current-fr { font-size: 12px; color: var(--text2); margin-top: 8px; }
+  @media (max-width: 700px) {
+    .display-row { flex-direction: column; }
+  }
+
+  /* ────────────────────────────────────────────────────────────────
+     GOTO widget — ported from cockpit-mini's "GO TO CURRENT" button.
+     Spec: OPERATOR_PORT_V1_SPEC.md.
+
+     Three visual stress states (smooth relaxation of UI prominence):
+       .calm       — drift ≤ 2.                       Border grey, button standard.
+       .stretched  — drift 3-30.                       Border amber. "Watch this."
+       .emergency  — drift > 30 OR tier3.              Border red, button
+                                                       gently pulses. "Click me."
+
+       (2026-05-10: removed timer-only escalations. With silence-freeze
+        in place, expected_seg stays glued during music/pauses, so drift
+        is the honest signal of matcher-vs-actor mismatch.)
+
+     The widget is additive; it sits between the subtitle display and
+     the script list. Operator-page sister of the cockpit-mini button,
+     with three more pieces of feedback the operator needs in production:
+       - timer (seconds since last successful match)
+       - drift (expected_seg − current_seg)
+       - line preview (the EN line GOTO would jump to)
+     ──────────────────────────────────────────────────────────────── */
+  .goto-widget {
+    flex: 0 0 380px;          /* wider so the expected line is readable */
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    transition: border-color 0.3s, box-shadow 0.3s;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .goto-widget.calm      { border-color: var(--border); }
+  .goto-widget.stretched { border-color: var(--orange); box-shadow: 0 0 0 1px rgba(240,160,64,0.20); }
+  .goto-widget.emergency { border-color: var(--red);    box-shadow: 0 0 0 1px rgba(240,64,96,0.30); }
+
+  .goto-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 0;       /* gap on .goto-widget handles spacing */
+  }
+  .goto-label {
+    font-size: 9px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text2);
+  }
+  .goto-timer {
+    font-size: 11px;
+    font-family: monospace;
+    font-variant-numeric: tabular-nums;
+    color: var(--text2);
+    transition: color 0.3s;
+  }
+  .goto-timer.warn  { color: var(--orange); }
+  .goto-timer.alert { color: var(--red); }
+
+  /* Line preview — Georgia like the cockpit subtitle. Readable size
+     so the operator can scan the expected line without leaning in,
+     but still smaller than the live subtitle so the eye lands there
+     first. (2026-05-10) */
+  .goto-line-preview {
+    font-family: Georgia, serif;
+    font-size: 14px;
+    color: var(--text);
+    line-height: 1.35;
+    padding: 4px 0 4px 10px;
+    border-left: 3px solid var(--border);
+    margin: 0;
+    transition: opacity 0.3s, color 0.3s, border-color 0.3s;
+    word-break: break-word;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;     /* up to 3 lines, then truncate */
+    -webkit-box-orient: vertical;
+  }
+  /* When drift is 0 the GOTO is a no-op — fade the preview so the
+     operator's eye is drawn elsewhere. */
+  .goto-line-preview.muted { opacity: 0.55; color: var(--text2); }
+  .goto-widget.stretched .goto-line-preview { border-left-color: var(--orange); }
+  .goto-widget.emergency .goto-line-preview { border-left-color: var(--red); }
+
+  .goto-meta {
+    display: flex;
+    gap: 12px;
+    font-size: 11px;
+    font-family: monospace;
+    font-variant-numeric: tabular-nums;
+    margin: 0;
+    color: var(--text2);
+  }
+  .goto-drift { transition: color 0.3s; }
+  .goto-drift.warn  { color: var(--orange); }
+  .goto-drift.alert { color: var(--red); }
+  .goto-source { color: var(--text2); }
+
+  /* Action row (2026-05-10): GO TO + Pause side-by-side at bottom of
+     the GOTO tile. Pause is a small icon-button to the right; GO TO
+     takes most of the width. */
+  .goto-actions {
+    display: flex;
+    gap: 6px;
+    align-items: stretch;
+    margin-top: auto;          /* push to bottom of flex column */
+  }
+  .goto-btn-main {
+    flex: 1;                   /* take remaining width */
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.4px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s, transform 0.1s;
+  }
+  /* Pause button on the GOTO tile (2026-05-10) — small icon-button
+     next to the bigger GO TO. Sends the same {action:'pause'} as the
+     top-row pause and admin's pause: server-side stop-the-world that
+     freezes the show clock and shifts anchors forward on resume. */
+  .goto-btn-pause {
+    flex: 0 0 38px;            /* compact square-ish icon-button */
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text2);
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1;
+    padding: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s, transform 0.1s;
+  }
+  .goto-btn-pause:hover { background: #1c1c2a; border-color: var(--violet); }
+  .goto-btn-pause.active {
+    flex: 0 0 84px;            /* widen when in "Reprendre" state */
+    background: rgba(240,160,64,0.10);
+    border-color: var(--orange);
+    color: var(--orange);
+    font-size: 11px;
+    letter-spacing: 0.3px;
+  }
+  /* Visible "PAUSED" state on the whole tile so the operator sees the
+     freeze, not just a button label change. */
+  .goto-widget.paused-state {
+    background: rgba(240,160,64,0.04);
+    border-color: var(--orange);
+  }
+  .goto-widget.paused-state .goto-timer { color: var(--orange); }
+  .goto-btn-main:hover:not(:disabled) {
+    background: #1c1c2a;
+    border-color: var(--violet);
+  }
+  .goto-btn-main:active:not(:disabled) { transform: translateY(1px); }
+  .goto-btn-main:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+    color: var(--text2);
+  }
+  /* Stretched: amber accent on the button as a quiet "watch this". */
+  .goto-widget.stretched .goto-btn-main:not(:disabled) {
+    border-color: var(--orange);
+    color: var(--orange);
+  }
+  /* Emergency: red accent + subtle pulse so the operator's eye is
+     pulled to the button. Pulse is gentle — we don't want the operator
+     to feel YELLED at, just nudged. */
+  .goto-widget.emergency .goto-btn-main:not(:disabled) {
+    border-color: var(--red);
+    color: var(--red);
+    animation: goto-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes goto-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(240,64,96,0.0); }
+    50%      { box-shadow: 0 0 0 4px rgba(240,64,96,0.18); }
+  }
+
+  /* Script view */
+  .script-view {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    max-height: 50vh;
+    overflow-y: auto;
+  }
+  .segment {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .segment:hover { background: rgba(102, 126, 234, 0.05); }
+  .segment.current { background: rgba(102, 126, 234, 0.12); border-left: 3px solid var(--violet); }
+  .segment.spoken { opacity: 0.4; }
+  .segment.segment-start { background: rgba(102, 126, 234, 0.06); border-bottom: 2px dashed var(--violet); font-weight: 600; justify-content: center; color: var(--violet); }
+  .segment.segment-start:hover { background: rgba(102, 126, 234, 0.15); }
+  .segment .id { color: var(--text2); font-size: 10px; min-width: 30px; padding-top: 2px; }
+  .segment .fr { color: var(--text); flex: 1; word-break: break-word; }
+  .segment .en { color: var(--violet); flex: 1; font-style: italic; word-break: break-word; }
+
+  /* Log */
+  .log-section { margin-top: 16px; }
+  .log-entry {
+    font-family: monospace;
+    font-size: 11px;
+    padding: 3px 0;
+    color: var(--text2);
+    border-bottom: 1px solid rgba(42,42,58,0.3);
+  }
+  .log-entry .mode-a { color: var(--orange); }
+  .log-entry .mode-b { color: var(--green); }
+  /* Tier 2 semantic match — violet accent so the operator can scan which
+     lines were recovered by the paraphrase matcher vs the literal one. */
+  .log-entry .mode-b2 { color: var(--violet); }
+  .log-entry.tier2 { border-left: 3px solid var(--violet); padding-left: 8px; }
+
+  /* Settings panel */
+  .settings {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .settings h3 { font-size: 13px; margin-bottom: 12px; }
+  /* Two-column layout for the main settings panel:
+     left  = audio/recognition (matching, mic, fade)
+     right = text/display (size, position, font, animation)
+     Stacks to one column on narrower windows. */
+  .settings-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 32px;
+  }
+  .settings-col-header {
+    grid-column: span 1;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text2);
+    margin: 4px 0 8px;
+    border-bottom: 1px dashed var(--border);
+    padding-bottom: 4px;
+  }
+  @media (max-width: 900px) {
+    .settings-grid { grid-template-columns: 1fr; }
+    .settings-col-header:nth-of-type(2) { margin-top: 16px; }
+  }
+  .setting-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .setting-row label {
+    font-size: 12px;
+    color: var(--text2);
+    min-width: 140px;
+  }
+  .setting-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--violet);
+  }
+  .setting-row .setting-val {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--violet);
+    min-width: 45px;
+    text-align: right;
+  }
+  .level-meter {
+    height: 8px;
+    background: #1a1a2e;
+    border-radius: 4px;
+    overflow: hidden;
+    flex: 1;
+  }
+  .level-fill {
+    height: 100%;
+    background: var(--green);
+    border-radius: 4px;
+    transition: width 0.1s;
+    width: 0%;
+  }
+</style>
+</head>
+<body>
+<div style="display:flex;justify-content:space-between;align-items:center;">
+  <h1 id="t-title">Surtitles Operator <span style="font-size:11px;font-weight:normal;color:#888;letter-spacing:0.5px;margin-left:8px;" title="Build: T3 disabled, T2 capped at 6 — no leap-forward jumps">v5.7.2-no-leap</span></h1>
+  <button onclick="toggleLang()" style="font-size:11px;padding:4px 10px;" id="lang-btn">EN</button>
+</div>
+<div class="subtitle-text" id="t-subtitle">Live Surtitles System</div>
+
+<div class="status-bar">
+  <div class="status-item">
+    <div class="label">Mode</div>
+    <div class="value" id="status-mode">--</div>
+  </div>
+  <div class="status-item">
+    <div class="label">Confidence</div>
+    <div class="value" id="status-confidence">--</div>
+  </div>
+  <div class="status-item">
+    <div class="label">Position</div>
+    <div class="value" id="status-position">--</div>
+  </div>
+  <div class="status-item" title="Position attendue d'après le rythme du spectacle (live = pace de cette session, empirical = médiane des shows précédents). Si l'écart entre Position et Expected dépasse ~30 segs, le rescue d'urgence (Tier 3) peut intervenir.">
+    <div class="label">Expected</div>
+    <div class="value" id="status-expected">--</div>
+  </div>
+  <div class="status-item">
+    <div class="label">Scene</div>
+    <div class="value" id="status-scene">--</div>
+  </div>
+  <div class="status-item">
+    <div class="label">Connection</div>
+    <div class="value" id="status-connection">--</div>
+  </div>
+</div>
+
+<div class="controls">
+  <button onclick="send('prev_scene')">Prev Scene <span class="key-hint">[Q]</span></button>
+  <button onclick="send('next_scene')">Next Scene <span class="key-hint">[W]</span></button>
+  <button onclick="send('retreat')">Retreat <span class="key-hint">[Left]</span></button>
+  <button onclick="send('advance')">Advance <span class="key-hint">[Right]</span></button>
+  <button onclick="togglePauseSync()" id="btn-pause">Pause <span class="key-hint">[Space]</span></button>
+  <button onclick="send('clear')" class="danger">Clear <span class="key-hint">[Esc]</span></button>
+</div>
+
+<!-- Inline microphone panel — captures audio from this browser and streams to server.
+     Replaces the standalone mic.html when operator runs on the same laptop as the mic. -->
+<div class="settings" style="margin-bottom:12px;">
+  <h3 id="mic-panel-title">Microphone</h3>
+  <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+    <button id="mic-toggle" onclick="toggleInlineMic()" style="background:#1a1a2e;border:2px solid #333;color:#888;padding:8px 18px;border-radius:8px;font-size:14px;cursor:pointer;min-width:140px;">
+      <span id="mic-toggle-label">▶ Activer micro</span>
+    </button>
+    <div style="display:flex;flex-direction:column;flex:1;min-width:200px;gap:4px;">
+      <div id="mic-status" style="font-size:11px;color:var(--text2);">Inactif</div>
+      <div class="level-meter" style="height:6px;"><div class="level-fill" id="mic-level-fill" style="background:var(--violet);"></div></div>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+    <button id="btn-local-mic" onclick="toggleLocalMic()" title="Micro local (sounddevice) — capture audio depuis l'entrée système du PC. ON par défaut au démarrage du serveur. OFF pour couper toute capture." style="background:#1a1a2e;border:2px solid var(--violet);color:var(--violet);padding:3px 10px;border-radius:4px;font-size:10px;cursor:pointer;">Local : ON</button>
+    <button id="btn-agc" onclick="toggleMicOpt('agc')" title="Auto Gain Control — ajuste automatiquement le volume. OFF recommandé pour micro cravate (gain fixe au préampli)." style="background:#1a1a2e;border:2px solid var(--border);color:var(--text2);padding:3px 10px;border-radius:4px;font-size:10px;cursor:pointer;">AGC : OFF</button>
+    <button id="btn-noise" onclick="toggleMicOpt('noise')" title="Réduction de bruit — filtre les bruits de fond. OFF recommandé en salle de théâtre (peut couper les voix faibles)." style="background:#1a1a2e;border:2px solid var(--border);color:var(--text2);padding:3px 10px;border-radius:4px;font-size:10px;cursor:pointer;">Bruit : OFF</button>
+    <button id="btn-echo" onclick="toggleMicOpt('echo')" title="Annulation d'écho — supprime les retours de haut-parleurs. ON si une sono peut fuir dans le micro." style="background:#1a1a2e;border:2px solid var(--violet);color:var(--violet);padding:3px 10px;border-radius:4px;font-size:10px;cursor:pointer;">Écho : ON</button>
+    <!-- Tier 2 semantic matcher status badge. Three states:
+         - ACTIVE (violet) : model loaded + user-enabled → matcher runs on paraphrases
+         - OFF (grey)      : loaded but user disabled it → click to re-enable
+         - N/A (red)       : model files missing or load failed → cannot toggle
+         Click toggles tier2_enabled unless N/A. -->
+    <button id="btn-tier2" onclick="toggleTier2()" title="Tier 2 : correspondance sémantique (paraphrase). Quand le matcher littéral échoue plusieurs fois d'affilée, ce moteur compare le sens des phrases via embeddings et tente un rattrapage. Cliquer pour activer/désactiver." style="background:#1a1a2e;border:2px solid var(--border);color:var(--text2);padding:3px 10px;border-radius:4px;font-size:10px;cursor:pointer;">Tier 2 : --</button>
+    <!-- Tier 1 / Tier 2 match stats — increments on every B / B2 subtitle broadcast. -->
+    <div id="tier2-stats" title="Compteur de correspondances cumulées depuis le chargement de la page." style="background:transparent;border:2px solid var(--border);color:var(--text2);padding:3px 10px;border-radius:4px;font-size:10px;font-family:monospace;">Tier 1 : 0 | Tier 2 : 0</div>
+    <!-- Cockpit link — discreet to keep operator off this page during
+         direct. Ouvre dans un nouvel ONGLET (pas une nouvelle fenêtre)
+         via window.open(url, '_blank') sans features — le browser
+         interprète ça comme un tab. -->
+    <a href="/admin.html"
+       onclick="window.open(this.href, '_blank'); return false;"
+       title="Cockpit développeur — vue temps réel des matchers, paramètres, dérive. Ouvre dans un nouvel onglet."
+       style="margin-left:auto;background:transparent;border:1px dashed var(--border);color:var(--text2);padding:3px 10px;border-radius:4px;font-size:10px;font-family:monospace;text-decoration:none;opacity:0.55;">⚙ Cockpit</a>
+    <!-- Script Editor v1 (2026-05-09) — opens /script-edit in a new
+         tab. Same visual prominence / placement as the Cockpit link.
+         Spec: SCRIPT_EDITOR_V1_SPEC.md. -->
+    <a href="/script-edit"
+       target="_blank"
+       class="header-link"
+       title="Modifier le script — corrige le texte FR/EN par segment. Ouvre dans un nouvel onglet."
+       style="background:transparent;border:1px dashed var(--border);color:var(--text2);padding:3px 10px;border-radius:4px;font-size:10px;font-family:monospace;text-decoration:none;opacity:0.55;">📝 Modifier script</a>
+  </div>
+</div>
+
+<div class="settings">
+  <h3>Réglages</h3>
+  <div class="settings-grid">
+    <!-- LEFT COLUMN: Audio capture, recognition, fade -->
+    <div>
+      <div class="settings-col-header" id="col-header-audio">Audio &amp; Reconnaissance</div>
+      <!-- Silero VAD slider hidden — not used in the live pipeline.
+           Kept as the FIRST .setting-row so the index-based label-translation
+           loop in applyLang() still maps correctly. -->
+      <div class="setting-row" style="display:none;" title="Silero VAD threshold — not used in live pipeline.">
+        <label>VAD (unused)</label>
+        <input type="range" id="set-vad" min="0.1" max="0.9" step="0.05" value="0.1" oninput="updateSetting('vad_threshold', this.value)">
+        <span class="setting-val" id="val-vad">0.10</span>
+      </div>
+      <div class="setting-row" title="Seuil de correspondance entre ce que le comédien dit et le texte du script. Plus la valeur est haute, plus le système est exigeant : il n'affiche un surtitre que si la phrase entendue ressemble beaucoup à une ligne du script. Trop haut = lignes manquées. Trop bas = mauvais surtitres affichés. 0.50 est un bon compromis.">
+        <label>Seuil de correspondance</label>
+        <input type="range" id="set-match" min="0.30" max="0.80" step="0.05" value="0.60" oninput="updateSetting('match_threshold', this.value)">
+        <span class="setting-val" id="val-match">0.60</span>
+      </div>
+      <div class="setting-row" title="Seuil de similarité sémantique pour la reconnaissance par paraphrase. Plus HAUT = plus strict (moins de faux positifs, mais peut rater des paraphrases). Plus BAS = plus permissif. Défaut 0.72.">
+        <label>Correspondance sémantique (Tier 2)</label>
+        <input type="range" id="set-tier2-threshold" min="0.60" max="0.90" step="0.01" value="0.72" oninput="updateSetting('tier2_threshold', this.value)">
+        <span class="setting-val" id="val-tier2-threshold">0.72</span>
+      </div>
+      <div class="setting-row" title="Fenêtre de recherche en avant : combien de segments après la position courante le matcher peut considérer. Plus haut = peut rattraper le comédien s'il avance vite ou s'il y a une scène à voix multiples (Thénardier). Trop haut = risque de matcher un segment lointain similaire (faux positif). Défaut 15.">
+        <label>Fenêtre avant (segs)</label>
+        <input type="range" id="set-mw-fwd" min="3" max="100" step="1" value="15" oninput="updateSetting('match_window_forward', this.value)">
+        <span class="setting-val" id="val-mw-fwd">15</span>
+      </div>
+      <div class="setting-row" title="Fenêtre de recherche en arrière : combien de segments avant la position courante le matcher peut reconsidérer. Utile si le comédien répète une réplique. Défaut 3.">
+        <label>Fenêtre arrière (segs)</label>
+        <input type="range" id="set-mw-bwd" min="0" max="30" step="1" value="3" oninput="updateSetting('match_window_backward', this.value)">
+        <span class="setting-val" id="val-mw-bwd">3</span>
+      </div>
+      <div class="setting-row" title="Saut maximum autorisé pour Tier 2 (correspondance sémantique). Tier 2 peut sauter de N segments en avant maximum quand le matcher est bloqué. Plus haut = plus de chance de rattraper après une scène à voix multiples (Thénardier), au prix de faux positifs possibles. Défaut 6.">
+        <label>Saut max Tier 2 (segs)</label>
+        <input type="range" id="set-t2-max-skip" min="1" max="50" step="1" value="6" oninput="updateSetting('tier2_max_skip', this.value)">
+        <span class="setting-val" id="val-t2-max-skip">6</span>
+      </div>
+      <div class="setting-row" title="Combien d'échecs (NO_MATCH) consécutifs avant que Tier 2 (sémantique) prenne le relais. Plus bas = Tier 2 plus aggressive (peut introduire des faux positifs sémantiques). Plus haut = Tier 2 réservée aux situations vraiment bloquées. Défaut 3.">
+        <label>Tier 2 — seuil d'activation (no-matches)</label>
+        <input type="range" id="set-t2-min-streak" min="1" max="20" step="1" value="3" oninput="updateSetting('tier2_min_no_match_streak', this.value)">
+        <span class="setting-val" id="val-t2-min-streak">3</span>
+      </div>
+      <div class="setting-row" title="Durée minimale de parole avant d'envoyer l'audio à la reconnaissance. Plus c'est court, plus c'est réactif (moins de latence) mais plus ça consomme de CPU et risque de traiter des bruits courts. 0.5s = très réactif ; 2-4s = plus stable sur CPU lent.">
+        <label>Parole minimale (s)</label>
+        <input type="range" id="set-speech" min="0.3" max="4.0" step="0.1" value="0.5" oninput="updateSetting('min_speech_s', this.value)">
+        <span class="setting-val" id="val-speech">0.5</span>
+      </div>
+      <div class="setting-row" title="Sensibilité du micro : seuil d'énergie sous lequel le son est considéré comme du silence. BAS = PLUS SENSIBLE (capte les voix douces). HAUT = MOINS SENSIBLE (ignore les voix faibles et les bruits de fond). Défaut 0.003 = compromis entre sensibilité et robustesse au bruit de salle. Si le système déclenche sur les bruits de fond, augmentez. Si le système rate des lignes parce que le comédien parle doucement, baissez.">
+        <label>Sensibilité micro (bas = + sensible)</label>
+        <input type="range" id="set-energy" min="0.0001" max="0.05" step="0.0001" value="0.003" oninput="updateSetting('energy_threshold', this.value)">
+        <span class="setting-val" id="val-energy">0.003</span>
+      </div>
+      <div class="setting-row" title="Temps d'attente après la dernière détection d'un surtitre avant de commencer à le faire disparaître. Tant que le comédien continue la même phrase (ou qu'elle est redétectée), le chronomètre est remis à zéro. À 3s : le texte reste 3 secondes après la dernière redétection, puis commence son fondu.">
+        <label>Délai avant disparition (s)</label>
+        <input type="range" id="set-fade" min="1" max="10" step="0.5" value="4" oninput="updateSetting('fade_delay', this.value)">
+        <span class="setting-val" id="val-fade">4.0</span>
+      </div>
+      <div class="setting-row" title="Durée de l'animation de fondu (fade-out). C'est le temps que met le texte à passer d'opaque à invisible. À 0s : disparition instantanée. À 1.2s : fondu doux de style cinéma. À 3s : fondu très lent, poétique. Le fondu démarre après le délai ci-dessus.">
+        <label>Durée du fondu (s)</label>
+        <input type="range" id="set-fade-dur" min="0" max="3" step="0.1" value="1.2" oninput="updateSetting('fade_duration', this.value)">
+        <span class="setting-val" id="val-fade-dur">1.2</span>
+      </div>
+      <div class="setting-row" title="Durée minimale d'affichage d'un surtitre avant qu'une nouvelle ligne puisse le remplacer. Évite les flashs illisibles quand plusieurs lignes sont détectées à la suite rapprochée (skip rapide ou batch ASR). À 0s : désactivé (comportement historique). À 1.5s : chaque ligne reste au moins 1.5s, les lignes suivantes sont mises en file d'attente.">
+        <label>Durée mini affichage (s)</label>
+        <input type="range" id="set-min-display" min="0" max="3" step="0.1" value="1.5" oninput="updateSetting('min_display', this.value)">
+        <span class="setting-val" id="val-min-display">1.5</span>
+      </div>
+      <div class="setting-row" title="Nombre de lignes précédentes affichées empilées au-dessus de la ligne courante. À 0 : mode classique une seule ligne. À 1 : affiche la ligne précédente en transparence (60%) au-dessus. À 2 : affiche les deux précédentes (45% + 60%). Utile quand l'ASR rate des segments ou que le comédien avance rapidement — le public voit le contexte.">
+        <label>Lignes de contexte</label>
+        <input type="range" id="set-context-lines" min="0" max="2" step="1" value="0" oninput="updateSetting('context_lines', this.value)">
+        <span class="setting-val" id="val-context-lines">0</span>
+      </div>
+      <!-- Sliding-window ASR mode — opt-in toggle for continuous monologue.
+           Trade-off: latence basse mais CPU plus chargé. À utiliser quand le
+           comédien parle en continu sans pause. Row order matters: applyLang()
+           iterates .setting-row label by index, so these three rows must stay
+           between fadeDur and fontScale in labelTexts. -->
+      <div class="setting-row" title="Mode fenêtre glissante : au lieu d'attendre une pause de silence, le système envoie une transcription toutes les N secondes sur les derniers X secondes d'audio. Latence basse mais CPU plus chargé. À utiliser quand le comédien parle en continu sans pause.">
+        <label>Fenêtre glissante</label>
+        <button id="btn-sliding-toggle" onclick="toggleSliding()" style="flex:1;background:#1a1a2e;border:2px solid var(--border);color:var(--text);padding:6px;border-radius:4px;font-size:11px;cursor:pointer;">Fenêtre glissante : OFF</button>
+        <span class="setting-val" id="val-sliding" style="font-size:10px;">off</span>
+      </div>
+      <div class="setting-row" title="Longueur de la fenêtre glissante (en secondes) : quantité d'audio récent transcrite à chaque passe. Plus long = plus de contexte (meilleure précision) mais plus de CPU. 1.5s est un bon compromis.">
+        <label>Fenêtre (s)</label>
+        <input type="range" id="set-sliding-window" min="0.5" max="3.0" step="0.1" value="1.2" oninput="updateSetting('sliding_window_s', this.value)">
+        <span class="setting-val" id="val-sliding-window">1.2</span>
+      </div>
+      <div class="setting-row" title="Intervalle entre deux passes (saut de la fenêtre glissante). Plus court = plus réactif mais beaucoup plus de CPU. 0.5s = une transcription toutes les demi-secondes. À utiliser quand le comédien parle en continu sans pause.">
+        <label>Saut (s)</label>
+        <input type="range" id="set-sliding-hop" min="0.1" max="1.5" step="0.1" value="0.6" oninput="updateSetting('sliding_hop_s', this.value)">
+        <span class="setting-val" id="val-sliding-hop">0.6</span>
+      </div>
+      <div class="setting-row" style="flex-wrap:wrap;" title="Niveau sonore en temps réel capté par le micro. Affiche le niveau instantané, la moyenne et le max sur les 2 dernières minutes. Comparez la moyenne au seuil de sensibilité micro — si la moyenne est sous le seuil, le système rate des lignes.">
+        <label>Niveau audio</label>
+        <div class="level-meter" style="flex:1;position:relative;">
+          <div class="level-fill" id="audio-level"></div>
+          <div id="audio-peak-marker" style="position:absolute;top:0;bottom:0;width:2px;background:var(--violet);opacity:0.7;transition:left 0.3s;" title="Max (2 min)"></div>
+        </div>
+        <div style="display:flex;gap:8px;font-size:10px;font-variant-numeric:tabular-nums;color:var(--text2);min-width:180px;">
+          <span id="val-audio-level" style="color:var(--text);">0.0000</span>
+          <span>avg <span id="val-audio-avg" style="color:var(--orange);">0.0000</span></span>
+          <span>max <span id="val-audio-max" style="color:var(--red);">0.0000</span></span>
+        </div>
+      </div>
+    </div>
+    <!-- RIGHT COLUMN: Text size, position, typography, animation -->
+    <div>
+      <div class="settings-col-header" id="col-header-display">Texte &amp; Affichage</div>
+      <div class="setting-row" title="Taille du texte sur l'écran de surtitres. Multiplicateur appliqué à la taille de base (qui s'adapte déjà à la largeur de l'écran). À 1.0 : taille normale. À 0.5 : deux fois plus petit. À 2.0 : deux fois plus gros. Utile si le projecteur de la salle est trop loin ou trop près.">
+        <label>Taille du texte</label>
+    <input type="range" id="set-font-scale" min="0.5" max="2" step="0.05" value="0.8" oninput="updateSetting('font_scale', this.value)">
+    <span class="setting-val" id="val-font-scale">0.80</span>
+  </div>
+  <div class="setting-row" title="Position horizontale du texte sur l'écran (en % de la largeur). À 0 : texte collé à gauche. À 30 : valeur par défaut. À 80 : texte très à droite. Utile pour recentrer le texte selon la zone de projection.">
+    <label>Position horizontale (←/→)</label>
+    <input type="range" id="set-text-x" min="0" max="80" step="1" value="44" oninput="updateSetting('text_x', this.value)">
+    <span class="setting-val" id="val-text-x">44</span>
+  </div>
+  <div class="setting-row" title="Position verticale du texte sur l'écran (en % de la hauteur). À 0 : texte tout en haut. À 10 : valeur par défaut. À 80 : texte très bas. Utile pour ajuster la hauteur selon la scène et le cadre de projection.">
+    <label>Position verticale (↑/↓)</label>
+    <input type="range" id="set-text-y" min="0" max="80" step="1" value="12" oninput="updateSetting('text_y', this.value)">
+    <span class="setting-val" id="val-text-y">12</span>
+  </div>
+  <div class="setting-row" title="Largeur maximale du bloc de texte (en % de la largeur de l'écran). Plus la valeur est petite, plus les lignes sont courtes et le texte passe à la ligne tôt. À 65 : valeur par défaut. À 40 : lignes très courtes. À 90 : lignes longues. Utile si le texte déborde à droite de l'écran.">
+    <label>Largeur max. (longueur de ligne)</label>
+    <input type="range" id="set-text-width" min="30" max="90" step="1" value="38" oninput="updateSetting('text_width', this.value)">
+    <span class="setting-val" id="val-text-width">38</span>
+  </div>
+  <!-- Combined typography row: police + gras + italique on one line.
+       (Three separate rows wasted vertical space — operator wants compact.) -->
+  <div class="setting-row" title="Police, gras (B) et italique (I). Cliquez B / I pour activer/désactiver.">
+    <label>Police</label>
+    <select id="set-font-family" onchange="updateSetting('font_family', this.value)" style="flex:1;min-width:90px;background:#1a1a2e;border:1px solid var(--border);color:var(--text);padding:5px 6px;border-radius:4px;font-size:12px;">
+      <option value="Georgia">Georgia</option>
+      <option value="Times New Roman" selected>Times New Roman</option>
+      <option value="Garamond">Garamond</option>
+      <option value="Helvetica">Helvetica</option>
+      <option value="Arial">Arial</option>
+      <option value="Inter">Inter</option>
+      <option value="Verdana">Verdana</option>
+      <option value="Courier New">Courier New</option>
+      <option value="System UI">System UI</option>
+    </select>
+    <button id="btn-weight-toggle" onclick="toggleWeight()" title="Gras" style="background:#1a1a2e;border:2px solid var(--border);color:var(--text);padding:4px 10px;border-radius:4px;font-size:13px;font-weight:700;cursor:pointer;min-width:32px;">B</button>
+    <button id="btn-italic-toggle" onclick="toggleItalic()" title="Italique" style="background:#1a1a2e;border:2px solid var(--border);color:var(--text);padding:4px 10px;border-radius:4px;font-size:13px;font-style:italic;cursor:pointer;min-width:32px;">I</button>
+  </div>
+  <div class="setting-row" title="Animation lettre par lettre : le texte s'affiche progressivement comme s'il était écrit. Si une nouvelle ligne arrive avant la fin, l'animation est interrompue (jamais de retard sur le comédien).">
+    <label>Animation</label>
+    <button id="btn-anim-toggle" onclick="toggleAnim()" style="flex:1;background:#1a1a2e;border:2px solid var(--border);color:var(--text);padding:6px;border-radius:4px;font-size:11px;cursor:pointer;">Animation : OFF</button>
+    <span class="setting-val" id="val-anim" style="font-size:10px;">off</span>
+  </div>
+  <div class="setting-row" title="Vitesse de l'animation lettre par lettre. Plus c'est BAS, plus c'est RAPIDE. À 35 ms : ~30 caractères/seconde (par défaut). À 100 ms : très lent et solennel. À 10 ms : presque instantané.">
+    <label>Vitesse animation (ms/lettre)</label>
+    <input type="range" id="set-anim-speed" min="10" max="120" step="5" value="10" oninput="updateSetting('anim_speed_ms', this.value)">
+    <span class="setting-val" id="val-anim-speed">10</span>
+  </div>
+    </div><!-- /right column -->
+  </div><!-- /.settings-grid -->
+</div>
+
+<!-- Display row (2026-05-10): current-display + GOTO widget side-by-side.
+     Wraps both into a flex row so the operator can see "what's on
+     screen" and "where the actor is supposed to be" at a glance,
+     without scrolling. Stacks vertically on narrow screens. -->
+<div class="display-row">
+  <div class="current-display">
+    <div>
+      <div class="current-en" id="current-en">Waiting...</div>
+      <div class="current-fr" id="current-fr"></div>
+    </div>
+  </div>
+
+  <!-- GOTO widget — additive port of the cockpit-mini's "GO TO CURRENT"
+       button with richer operator feedback (timer / drift / preview).
+       Updates from every 'expected' WS broadcast (~2s cadence) via
+       updateGotoWidget(). Disabled until expected_seg arrives.
+       Spec: OPERATOR_PORT_V1_SPEC.md. -->
+  <div class="goto-widget calm" id="goto-widget">
+    <div class="goto-header">
+      <span class="goto-label" id="goto-label">POSITION ATTENDUE</span>
+      <span class="goto-timer" id="goto-timer">—</span>
+    </div>
+    <div class="goto-line-preview muted" id="goto-line-preview">—</div>
+    <div class="goto-meta">
+      <span class="goto-drift" id="goto-drift">drift: —</span>
+      <span class="goto-source" id="goto-source">—</span>
+    </div>
+    <!-- Action row (2026-05-10): big GO TO CURRENT + small Pause side-
+         by-side. Pause sends the same {action:'pause'} as admin's stop-
+         the-world pause: freezes timer, projection, and audio matching.
+         On resume, server shifts anchors forward by the pause duration
+         so the pause window is invisible to projections. -->
+    <div class="goto-actions">
+      <button class="goto-btn-main" id="goto-btn-main" disabled>ALLER À L'ACTUELLE</button>
+      <button class="goto-btn-pause" id="goto-btn-pause"
+              onclick="togglePauseSync()" title="Pause (stop-the-world). Fige le timer + matcher + projection. [Espace]">
+        ⏸
+      </button>
+    </div>
+  </div>
+</div>
+
+<div class="script-view" id="script-view">
+  <div style="padding:16px;color:var(--text2)">Loading script...</div>
+</div>
+
+<div class="log-section">
+  <h3 style="font-size:13px;margin-bottom:8px;">Live Log</h3>
+  <div id="log-container" style="max-height:200px;overflow-y:auto;"></div>
+</div>
+
+<script>
+let ws;
+let scriptSegments = [];
+let isPaused = false;
+
+function connect() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = window.location.host || 'localhost:8765';
+  ws = new WebSocket(`${proto}//${host}/ws`);
+
+  ws.onopen = () => {
+    document.getElementById('status-connection').textContent = 'Connected';
+    document.getElementById('status-connection').style.color = 'var(--green)';
+  };
+
+  ws.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.type === 'subtitle' || data.type === 'state') updateDisplay(data);
+      if (data.type === 'state') applyTier2State(data);
+      if (data.type === 'setting' && (data.key === 'tier2_enabled' || data.key === 'tier2_threshold')) applyTier2State(data);
+      // Step 1 (2026-05-05): pick up matcher-cap sliders from welcome state OR
+      // from setting broadcasts. These keep the operator UI in sync if another
+      // operator session changes a value (or if we ever add server-side
+      // adjustments). Failing to do this would leave the slider stale at its
+      // initial /config.json value.
+      if (data.type === 'state' || data.type === 'setting') applyMatcherCapState(data);
+      if (data.type === 'script') loadScript(data.segments);
+      if (data.type === 'log') addLog(data);
+      if (data.type === 'audio_level') {
+        const raw = Number(data.level) || 0;
+        const level = Math.min(100, raw * 500);
+        document.getElementById('audio-level').style.width = level + '%';
+        document.getElementById('audio-level').style.background = level > 30 ? 'var(--green)' : level > 10 ? 'var(--orange)' : 'var(--red)';
+        // Numeric readout + trailing stats
+        const num = document.getElementById('val-audio-level');
+        if (num) num.textContent = raw.toFixed(4);
+        updateAudioStats(raw);
+      }
+      // Step 6 (2026-05-05): periodic 'expected' broadcast from the server
+      // updates the "Expected: seg N" indicator + rescue stats counter.
+      if (data.type === 'expected') updateExpectedIndicator(data);
+      // Operator GOTO widget port (2026-05-08, OPERATOR_PORT_V1_SPEC.md)
+      // — same broadcast feeds the new widget below the subtitle area.
+      // Separate function (not folded into updateExpectedIndicator) for
+      // separation of concerns: the tiny status-bar entry stays as-is,
+      // the widget is purely additive.
+      if (data.type === 'expected') updateGotoWidget(data);
+    } catch {}
+  };
+
+  ws.onclose = () => {
+    document.getElementById('status-connection').textContent = 'Disconnected';
+    document.getElementById('status-connection').style.color = 'var(--red)';
+    setTimeout(connect, 2000);
+  };
+
+  ws.onerror = () => ws.close();
+}
+
+function send(action, extra = {}) {
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ action, ...extra }));
+  }
+}
+
+// Stop-the-world pause (2026-05-10) — single entry point shared by:
+//   - top-row Pause button (#btn-pause)
+//   - GOTO tile pause button (#goto-btn-pause)
+//   - Spacebar shortcut
+// Server-side: handle_operator_command 'pause' freezes audio matching,
+// the projection, and the show clock; on resume, slides all monotonic
+// anchors forward by the pause duration so the pause is invisible.
+// The button labels and visuals must stay in sync across all three
+// entry points or operators get confused.
+function togglePauseSync() {
+  isPaused = !isPaused;
+  send('pause');
+  // Top-row button — keep [Space] hint
+  const top = document.getElementById('btn-pause');
+  if (top) {
+    top.classList.toggle('active', isPaused);
+    top.innerHTML = (isPaused ? '▶ Resume' : 'Pause') + ' <span class="key-hint">[Space]</span>';
+  }
+  // GOTO tile button — icon when calm, "▶ Reprendre" when paused so
+  // the operator can read the resume action without ambiguity. The
+  // .active class widens the button via CSS to fit the longer label.
+  const goto = document.getElementById('goto-btn-pause');
+  if (goto) {
+    goto.classList.toggle('active', isPaused);
+    goto.textContent = isPaused ? '▶ Reprendre' : '⏸';
+  }
+  // Whole-tile paused-state class so the operator sees the freeze
+  const widget = document.getElementById('goto-widget');
+  if (widget) widget.classList.toggle('paused-state', isPaused);
+}
+
+function updateDisplay(data) {
+  document.getElementById('current-en').textContent = data.en || '(silent)';
+  document.getElementById('current-fr').textContent = data.fr || '';
+
+  // Mode
+  const modeEl = document.getElementById('status-mode');
+  if (data.mode === 'B') {
+    modeEl.textContent = 'Pre-translated';
+    modeEl.style.color = 'var(--green)';
+  } else if (data.mode === 'B2') {
+    // Tier 2 semantic rescue (paraphrase matcher)
+    modeEl.textContent = 'Semantic rescue';
+    modeEl.style.color = 'var(--violet)';
+  } else if (data.mode === 'B3') {
+    // Tier 3 emergency rescue (anchor + pace; Step 5/5b)
+    modeEl.textContent = 'Emergency rescue';
+    modeEl.style.color = 'var(--red)';
+  } else if (data.mode === 'A') {
+    modeEl.textContent = 'Live Translation';
+    modeEl.style.color = 'var(--orange)';
+  } else {
+    modeEl.textContent = data.mode || '--';
+    modeEl.style.color = 'var(--text)';
+  }
+
+  // Confidence
+  const confEl = document.getElementById('status-confidence');
+  const conf = data.confidence || 0;
+  confEl.textContent = (conf * 100).toFixed(0) + '%';
+  confEl.className = 'value ' + (conf > 0.7 ? 'confidence-high' : conf > 0.5 ? 'confidence-med' : 'confidence-low');
+
+  // Position
+  document.getElementById('status-position').textContent = `${data.position || 0} / ${data.total || 0}`;
+  document.getElementById('status-scene').textContent = data.scene || '--';
+
+  // Update script view
+  updateScriptHighlight(data.position || 0);
+
+  // Add to log + bump match counters. Only count real subtitle broadcasts —
+  // skip the empty welcome 'state' message and manual nav (no data.en means
+  // a clear(), mode='manual' means operator stepped through).
+  if (data.en && data.type === 'subtitle') {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      mode: data.mode,
+      confidence: conf,
+      en: data.en || '',
+    });
+    if (data.mode === 'B') bumpTierStats(1);
+    else if (data.mode === 'B2') bumpTierStats(2);
+    else if (data.mode === 'B3') bumpTierStats(3);
+  }
+}
+
+// Tier 1 / Tier 2 / Tier 3 match counters — cumulative since page load.
+// Badge lives in the mic panel row so the operator can see at a glance
+// whether the semantic matcher / emergency rescue is earning its keep
+// during a rehearsal. (Step 6, 2026-05-05: added t3/Rescue counter.)
+window._tierStats = { t1: 0, t2: 0, t3: 0 };
+function bumpTierStats(tier) {
+  if (tier === 1) window._tierStats.t1++;
+  else if (tier === 2) window._tierStats.t2++;
+  else if (tier === 3) window._tierStats.t3++;
+  const el = document.getElementById('tier2-stats');
+  if (el) {
+    const t = (LANG && LANG[currentLang]) || {};
+    const l1 = t.tier2StatsT1 || 'Tier 1';
+    const l2 = t.tier2StatsT2 || 'Tier 2';
+    const l3 = 'Rescue';
+    el.textContent = `${l1} : ${window._tierStats.t1} | ${l2} : ${window._tierStats.t2} | ${l3} : ${window._tierStats.t3}`;
+  }
+}
+
+// Step 6 (2026-05-05) — Expected-position indicator handler. Called on
+// every 'expected' WS message (~every 2s from the server main loop).
+// Renders text like "seg 384 (live, 78%)" or "seg 384 (empirical, 50%)"
+// or "--" if no anchor / no pace data yet. Non-judgmental: stays grey
+// regardless of how big the gap is to the matcher's actual position.
+// The B3 RESCUE event has its own visual signal via the mode badge in
+// updateDisplay() — we don't double-flash here.
+function updateExpectedIndicator(data) {
+  const el = document.getElementById('status-expected');
+  if (!el) return;
+  if (data.expected_seg === null || data.expected_seg === undefined) {
+    el.textContent = '--';
+    el.style.color = 'var(--text2)';
+    return;
+  }
+  const conf = Math.round((data.confidence || 0) * 100);
+  const src = data.pace_source || '?';
+  el.textContent = `seg ${data.expected_seg} (${src}, ${conf}%)`;
+  // Subtle colour cue: empirical = violet (historical), live = green
+  // (current evening). Confidence < 30% greys it out.
+  if (conf < 30) {
+    el.style.color = 'var(--text2)';
+  } else if (src === 'empirical') {
+    el.style.color = 'var(--violet)';
+  } else if (src === 'live') {
+    el.style.color = 'var(--green)';
+  } else {
+    el.style.color = 'var(--text)';
+  }
+}
+
+// ────────────────────────────────────────────────────────────────
+// GOTO widget — operator-page port of the cockpit-mini button.
+// Spec: OPERATOR_PORT_V1_SPEC.md.
+//
+// Reads the same 'expected' WS broadcast updateExpectedIndicator
+// uses, plus the cockpit-mini fields merged into it server-side
+// (current_seg, tier, seconds_since_last_match). Renders into the
+// goto-widget block between the subtitle area and the script list.
+//
+// Three visual states (smooth relaxation of UI prominence):
+//   calm       — drift ≤ 2.                      Border grey.
+//   stretched  — drift 3-30.                     Border amber.
+//   emergency  — drift > 30 OR tier3.            Border red, button
+//                                                gently pulses.
+//
+// 2026-05-10 (Joris): timer-only escalations removed. The silence-
+// freeze fix freezes expected_seg during music/pauses, so drift now
+// reflects real matcher-vs-actor mismatch. Tier3 stays as a hard
+// escalation: when the rescue tier engages, the system signals
+// emergency on its own.
+// ────────────────────────────────────────────────────────────────
+
+// Latest broadcast payload — captured in updateGotoWidget so the
+// click handler can read expected_seg without a re-arg-passing dance.
+window._gotoLatest = null;
+
+function gotoWidgetStressClass(data) {
+  // Pure function: returns one of 'calm' | 'stretched' | 'emergency'.
+  //
+  // 2026-05-10 (Joris): drift-only thresholds. Timer alone no longer
+  // escalates the visual — with the silence-freeze fix in place,
+  // expected_seg stays glued to anchor during music/pauses, so drift
+  // is the honest signal that the matcher has fallen behind the
+  // actor. Tier 3 is kept as a hard escalation because when the
+  // rescue tier engages, the system itself is signaling emergency.
+  const drift = (data.expected_seg ?? 0) - (data.current_seg ?? 0);
+  const tier = data.tier;
+  if (tier === 'tier3' || drift > 30) return 'emergency';
+  if (drift > 2) return 'stretched';
+  return 'calm';
+}
+
+function updateGotoWidget(data) {
+  // Cache for the click handler.
+  window._gotoLatest = data;
+
+  const widget   = document.getElementById('goto-widget');
+  const timerEl  = document.getElementById('goto-timer');
+  const previewEl= document.getElementById('goto-line-preview');
+  const driftEl  = document.getElementById('goto-drift');
+  const sourceEl = document.getElementById('goto-source');
+  const btn      = document.getElementById('goto-btn-main');
+  if (!widget || !btn) return;
+
+  // ── Stress class (calm/stretched/emergency) ──
+  const stress = gotoWidgetStressClass(data);
+  widget.classList.remove('calm', 'stretched', 'emergency');
+  widget.classList.add(stress);
+
+  // ── Button enabled iff expected_seg is a real number ──
+  // Pre-anchor (no match yet), the server returns expected_seg=null;
+  // we mute the button so the operator can't fire a no-op GOTO.
+  const expectedSeg = data.expected_seg;
+  const hasExpected = expectedSeg !== null && expectedSeg !== undefined;
+  btn.disabled = !hasExpected;
+
+  // ── Timer ──
+  // Format: < 10s rendered with 0.1s precision; >= 10s integer seconds.
+  // Color: <5s grey, 5-20s amber, >20s red. None pre-anchor.
+  const timer = data.seconds_since_last_match;
+  if (timer === null || timer === undefined) {
+    timerEl.textContent = '—';
+    timerEl.classList.remove('warn', 'alert');
+  } else {
+    const fmt = timer < 10 ? `${timer.toFixed(1)}s` : `${Math.round(timer)}s`;
+    timerEl.textContent = `⏱ ${fmt}`;
+    timerEl.classList.remove('warn', 'alert');
+    if (timer > 20)      timerEl.classList.add('alert');
+    else if (timer > 5)  timerEl.classList.add('warn');
+  }
+
+  // ── Line preview (the FR line at expected_seg) ──
+  // scriptSegments was loaded by loadScript() at page boot. If GOTO would
+  // be a no-op (drift==0) or expected_seg is null, mute the preview so
+  // the operator's eye is drawn elsewhere — there's nothing to do here.
+  // FR is the actor's spoken text — operator's natural reference point
+  // for "where the actor should be" (Joris 2026-05-10).
+  let previewText = '—';
+  let muted = true;
+  if (hasExpected && Array.isArray(scriptSegments) && expectedSeg >= 0 && expectedSeg < scriptSegments.length) {
+    const seg = scriptSegments[expectedSeg];
+    previewText = (seg && (seg.fr || seg.en)) || '—';
+    const drift = expectedSeg - (data.current_seg ?? 0);
+    muted = drift === 0;
+  }
+  previewEl.textContent = previewText;
+  previewEl.classList.toggle('muted', muted);
+
+  // ── Drift indicator ──
+  // Format: "drift: +5" or "drift: +0". Color tracks the same thresholds
+  // as the timer, but on the absolute drift value (not signed — the UI
+  // signals "watch this" the same whether the matcher is ahead or behind).
+  if (!hasExpected) {
+    driftEl.textContent = 'drift: —';
+    driftEl.classList.remove('warn', 'alert');
+  } else {
+    const drift = expectedSeg - (data.current_seg ?? 0);
+    const sign = drift >= 0 ? '+' : '';
+    driftEl.textContent = `seg ${expectedSeg} · drift ${sign}${drift}`;
+    driftEl.classList.remove('warn', 'alert');
+    const absDrift = Math.abs(drift);
+    if (absDrift > 30)     driftEl.classList.add('alert');
+    else if (absDrift > 2) driftEl.classList.add('warn');
+  }
+
+  // ── Source / confidence suffix (e.g. "· live 78%") ──
+  if (data.pace_source) {
+    const conf = Math.round((data.confidence || 0) * 100);
+    sourceEl.textContent = `· ${data.pace_source} ${conf}%`;
+  } else {
+    sourceEl.textContent = '—';
+  }
+}
+
+// GOTO button click — same wire format as cockpit-mini.html (plus the
+// existing per-segment click in the script list, which uses the same
+// {action:'goto', index:N} envelope server-side).
+// Wired immediately: this script tag sits at the bottom of <body>, so
+// the button is in the DOM by the time we run. Idempotent guard via
+// dataset flag in case applyLang() or any future hook re-runs us.
+(function wireGotoBtn() {
+  const btn = document.getElementById('goto-btn-main');
+  if (!btn || btn.dataset.gotoWired === '1') return;
+  btn.dataset.gotoWired = '1';
+  btn.addEventListener('click', () => {
+    if (btn.disabled) return;
+    const latest = window._gotoLatest;
+    if (!latest || latest.expected_seg === null || latest.expected_seg === undefined) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ action: 'goto', index: latest.expected_seg }));
+  });
+})();
+
+function updateScriptHighlight(pos) {
+  const view = document.getElementById('script-view');
+  const items = view.querySelectorAll('.segment');
+  items.forEach((item, i) => {
+    item.classList.remove('current', 'spoken');
+    if (i < pos) item.classList.add('spoken');
+    if (i === pos) {
+      item.classList.add('current');
+      item.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  });
+}
+
+function loadScript(segments) {
+  scriptSegments = segments;
+  const view = document.getElementById('script-view');
+  const startRow = `<div class="segment segment-start" onclick="gotoStart()" title="Réinitialise le système sans rien afficher — le premier surtitre apparaîtra quand le comédien commencera à parler.">— Début (rien affiché) —</div>`;
+  // Seg 0 click is HANDLED ON THE SERVER SIDE via a special-case in the
+  // 'goto' action: when target index == 0, all anchors are cleared
+  // (clock OFF, projection anchor cleared) — same pre-show state as
+  // "— Début —" — but seg 0's text IS broadcast so the audience sees
+  // the upcoming first line. The clock will start when the actor's
+  // first words trigger a match. Spec: Joris 2026-05-11.
+  view.innerHTML = startRow + segments.map((s, i) =>
+    `<div class="segment" onclick="send('goto', {index: ${i}})">
+      <span class="id">${s.id}</span>
+      <span class="fr">${s.fr}</span>
+      <span class="en">${s.en}</span>
+    </div>`
+  ).join('');
+}
+
+function gotoStart() {
+  // Reset to segment 0 WITHOUT broadcasting seg 0 (the new server-side
+  // reset_to_start action rearms matching engine + resets spoken flags
+  // silently), then clear the display. Previously we sent goto(0)+clear,
+  // which flashed seg 0 briefly on the display before the clear arrived.
+  send('reset_to_start');
+  setTimeout(() => send('clear'), 50);
+}
+
+function addLog(entry) {
+  const container = document.getElementById('log-container');
+  // Mode → colour class mapping. B2 (semantic rescue) gets its own violet
+  // class + a tier2 border-left accent so the operator can scan for it.
+  const modeClass = entry.mode === 'A' ? 'mode-a'
+                    : entry.mode === 'B2' ? 'mode-b2'
+                    : 'mode-b';
+  const rowClass = entry.mode === 'B2' ? 'log-entry tier2' : 'log-entry';
+  const marker = entry.mode === 'B2' ? '<span title="Tier 2 : rattrapage sémantique">🎯</span> ' : '';
+  const html = `<div class="${rowClass}">
+    ${marker}<span>${entry.time || ''}</span>
+    <span class="${modeClass}">[${entry.mode || '?'}]</span>
+    <span>${entry.confidence !== undefined ? (entry.confidence * 100).toFixed(0) + '%' : ''}</span>
+    <span>${entry.en || ''}</span>
+  </div>`;
+  container.insertAdjacentHTML('afterbegin', html);
+  // Keep max 100 entries
+  while (container.children.length > 100) container.removeChild(container.lastChild);
+}
+
+// Settings
+function updateSetting(key, value) {
+  const displayMap = {
+    'vad_threshold': 'val-vad',
+    'match_threshold': 'val-match',
+    'min_speech_s': 'val-speech',
+    'energy_threshold': 'val-energy',
+    'fade_delay': 'val-fade',
+    'fade_duration': 'val-fade-dur',
+    'min_display': 'val-min-display',
+    'context_lines': 'val-context-lines',
+    'font_scale': 'val-font-scale',
+    'text_x': 'val-text-x',
+    'text_y': 'val-text-y',
+    'text_width': 'val-text-width',
+    'font_family': 'val-font-family',
+    'font_weight': 'val-font-weight',
+    'font_italic': 'val-font-italic',
+    'anim_typewriter': 'val-anim',
+    'anim_speed_ms': 'val-anim-speed',
+    'sliding_window_enabled': 'val-sliding',
+    'sliding_window_s': 'val-sliding-window',
+    'sliding_hop_s': 'val-sliding-hop',
+    'tier2_threshold': 'val-tier2-threshold',
+    'tier2_enabled': null, // no numeric readout — badge shows state
+    // Step 1 (2026-05-05): match-window + Tier 2 leap caps surfaced as sliders.
+    'match_window_forward':       'val-mw-fwd',
+    'match_window_backward':      'val-mw-bwd',
+    'tier2_max_skip':             'val-t2-max-skip',
+    'tier2_min_no_match_streak':  'val-t2-min-streak',
+  };
+  // Categorical keys (string/bool values) — don't try to parseFloat
+  const STRING_KEYS = ['font_family', 'font_weight', 'font_italic', 'anim_typewriter', 'sliding_window_enabled', 'tier2_enabled'];
+  if (STRING_KEYS.includes(key)) {
+    const displayEl = document.getElementById(displayMap[key]);
+    if (displayEl) displayEl.textContent = (key === 'font_italic' || key === 'anim_typewriter' || key === 'sliding_window_enabled' || key === 'tier2_enabled') ? (value ? 'on' : 'off') : String(value);
+    send('setting', { key, value });
+    return;
+  }
+  const val = parseFloat(value);
+  const displayEl = document.getElementById(displayMap[key]);
+  if (displayEl) {
+    if (key === 'text_x' || key === 'text_y' || key === 'text_width' || key === 'context_lines'
+        || key === 'match_window_forward' || key === 'match_window_backward'
+        || key === 'tier2_max_skip' || key === 'tier2_min_no_match_streak') {
+      // Integer-valued sliders — render as int.
+      displayEl.textContent = Math.round(val);
+    } else {
+      displayEl.textContent = val.toFixed(key === 'energy_threshold' ? 4 : key === 'font_scale' ? 2 : (key === 'fade_delay' || key === 'fade_duration' || key === 'min_display' || key === 'sliding_window_s' || key === 'sliding_hop_s') ? 1 : 2);
+    }
+  }
+  send('setting', { key, value: val });
+}
+
+// Italic + Bold = compact toggles (B/I icons). Keep client-side state.
+window._italicOn = false;
+window._boldOn = false;
+function toggleItalic() {
+  window._italicOn = !window._italicOn;
+  const btn = document.getElementById('btn-italic-toggle');
+  btn.style.borderColor = window._italicOn ? 'var(--violet)' : 'var(--border)';
+  btn.style.color = window._italicOn ? 'var(--violet)' : 'var(--text)';
+  updateSetting('font_italic', window._italicOn);
+}
+function toggleWeight() {
+  window._boldOn = !window._boldOn;
+  const btn = document.getElementById('btn-weight-toggle');
+  btn.style.borderColor = window._boldOn ? 'var(--violet)' : 'var(--border)';
+  btn.style.color = window._boldOn ? 'var(--violet)' : 'var(--text)';
+  updateSetting('font_weight', window._boldOn ? '700' : '400');
+}
+
+// Typewriter animation toggle — same pattern as italic
+window._animOn = false;
+function toggleAnim() {
+  window._animOn = !window._animOn;
+  const btn = document.getElementById('btn-anim-toggle');
+  btn.textContent = window._animOn ? 'Animation : ON' : 'Animation : OFF';
+  btn.style.borderColor = window._animOn ? 'var(--violet)' : 'var(--border)';
+  updateSetting('anim_typewriter', window._animOn);
+}
+
+// Sliding-window ASR mode — same toggle pattern as animation.
+// Trade-off: latence basse mais CPU plus chargé. À utiliser quand le comédien
+// parle en continu sans pause (VAD-pause trigger serait inefficace).
+window._slidingOn = false;
+function toggleSliding() {
+  window._slidingOn = !window._slidingOn;
+  const btn = document.getElementById('btn-sliding-toggle');
+  const t = LANG[currentLang];
+  const label = (t && t.slidingToggle) ? t.slidingToggle : 'Fenêtre glissante';
+  btn.textContent = label + ' : ' + (window._slidingOn ? 'ON' : 'OFF');
+  btn.style.borderColor = window._slidingOn ? 'var(--violet)' : 'var(--border)';
+  updateSetting('sliding_window_enabled', window._slidingOn);
+}
+
+// ── Audio level trailing stats (mean + max over 2 min) ──────────
+// Keeps a circular buffer of RMS samples (~10/sec from server audio_level
+// events, each sample is one 100ms audio block). Every 120s the oldest
+// samples roll off. Displayed as avg/max next to the level bar so the
+// operator can tune sensitivity against the actual room audio envelope.
+const AUDIO_STATS = {
+  buf: [],                 // array of {ts: Date.now(), val: RMS}
+  trailMs: 120_000,        // 2 min trailing window
+  maxVal: 0,               // running max (reset when samples expire)
+  sumVal: 0,               // running sum (for mean)
+  count: 0,                // running count
+  lastDisplayMs: 0,        // throttle display updates (~4/sec, not every sample)
+};
+
+function updateAudioStats(rms) {
+  const now = Date.now();
+  AUDIO_STATS.buf.push({ ts: now, val: rms });
+  AUDIO_STATS.sumVal += rms;
+  AUDIO_STATS.count++;
+  if (rms > AUDIO_STATS.maxVal) AUDIO_STATS.maxVal = rms;
+
+  // Expire old samples
+  const cutoff = now - AUDIO_STATS.trailMs;
+  while (AUDIO_STATS.buf.length > 0 && AUDIO_STATS.buf[0].ts < cutoff) {
+    const old = AUDIO_STATS.buf.shift();
+    AUDIO_STATS.sumVal -= old.val;
+    AUDIO_STATS.count--;
+  }
+  // Recompute max if we expired the old peak (rare but needed)
+  if (AUDIO_STATS.count > 0 && AUDIO_STATS.buf.length > 0) {
+    // Only full-recompute max when we dropped samples (cheap: <1200 entries for 2 min @ 10/s)
+    if (AUDIO_STATS.maxVal > 0) {
+      let curMax = 0;
+      for (let i = AUDIO_STATS.buf.length - 1; i >= 0; i--) {
+        if (AUDIO_STATS.buf[i].val > curMax) curMax = AUDIO_STATS.buf[i].val;
+        if (curMax >= AUDIO_STATS.maxVal) break; // can't beat existing max, stop early
+      }
+      AUDIO_STATS.maxVal = curMax;
+    }
+  } else {
+    AUDIO_STATS.maxVal = 0;
+    AUDIO_STATS.sumVal = 0;
+  }
+
+  // Throttle display updates to ~4/sec
+  if (now - AUDIO_STATS.lastDisplayMs < 250) return;
+  AUDIO_STATS.lastDisplayMs = now;
+
+  const avg = AUDIO_STATS.count > 0 ? AUDIO_STATS.sumVal / AUDIO_STATS.count : 0;
+  const max = AUDIO_STATS.maxVal;
+
+  const avgEl = document.getElementById('val-audio-avg');
+  const maxEl = document.getElementById('val-audio-max');
+  if (avgEl) avgEl.textContent = avg.toFixed(4);
+  if (maxEl) maxEl.textContent = max.toFixed(4);
+
+  // Peak marker position on the bar (bar width = 100% maps to raw*500=100, so max maps to max*500 %)
+  const peakPct = Math.min(100, max * 500);
+  const peakMarker = document.getElementById('audio-peak-marker');
+  if (peakMarker) peakMarker.style.left = peakPct + '%';
+}
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  switch (e.key) {
+    case 'ArrowRight': e.preventDefault(); send('advance'); break;
+    case 'ArrowLeft': e.preventDefault(); send('retreat'); break;
+    case 'q': case 'Q': send('prev_scene'); break;
+    case 'w': case 'W': send('next_scene'); break;
+    case ' ': e.preventDefault(); togglePauseSync(); break;
+    case 'Escape': send('clear'); break;
+  }
+});
+
+// Load script from server
+fetch('/script.json')
+  .then(r => r.json())
+  .then(data => { if (data.segments) loadScript(data.segments); })
+  .catch(() => {});
+
+// Load defaults from server config (single source of truth)
+fetch('/config.json')
+  .then(r => r.json())
+  .then(cfg => {
+    const pairs = [
+      ['set-vad',        'val-vad',        cfg.vad_threshold,    2],
+      ['set-match',      'val-match',      cfg.match_threshold,  2],
+      ['set-speech',     'val-speech',     cfg.min_speech_s,     1],
+      ['set-energy',     'val-energy',     cfg.energy_threshold, 4],
+      ['set-fade',       'val-fade',       cfg.fade_delay_s,     1],
+      ['set-fade-dur',   'val-fade-dur',   cfg.fade_duration_s,  1],
+      ['set-min-display','val-min-display',cfg.min_display_s,    1],
+      ['set-context-lines','val-context-lines',cfg.context_lines_count, 0],
+      ['set-font-scale', 'val-font-scale', cfg.font_scale,       2],
+      ['set-text-x',     'val-text-x',     cfg.text_x,           0],
+      ['set-text-y',     'val-text-y',     cfg.text_y,           0],
+      ['set-text-width', 'val-text-width', cfg.text_width,       0],
+      ['set-sliding-window', 'val-sliding-window', cfg.sliding_window_s, 1],
+      ['set-sliding-hop',    'val-sliding-hop',    cfg.sliding_hop_s,    1],
+      ['set-tier2-threshold','val-tier2-threshold',cfg.tier2_threshold,  2],
+      // Step 1 (2026-05-05): integer sliders for match-window + Tier 2 caps.
+      ['set-mw-fwd',         'val-mw-fwd',         cfg.match_window_forward,        0],
+      ['set-mw-bwd',         'val-mw-bwd',         cfg.match_window_backward,       0],
+      ['set-t2-max-skip',    'val-t2-max-skip',    cfg.tier2_max_skip,              0],
+      ['set-t2-min-streak',  'val-t2-min-streak',  cfg.tier2_min_no_match_streak,   0],
+      ['set-anim-speed',     'val-anim-speed',     cfg.anim_speed_ms,    0],
+    ];
+    for (const [slider, label, val, dec] of pairs) {
+      if (val == null) continue;
+      const s = document.getElementById(slider);
+      const l = document.getElementById(label);
+      if (s) s.value = val;
+      if (l) l.textContent = Number(val).toFixed(dec);
+    }
+    // Categorical font controls (string/bool)
+    if (cfg.font_family) {
+      const sel = document.getElementById('set-font-family');
+      if (sel) sel.value = cfg.font_family;
+    }
+    if (cfg.font_weight != null) {
+      window._boldOn = (String(cfg.font_weight) === '700' || cfg.font_weight === 'bold');
+      const btn = document.getElementById('btn-weight-toggle');
+      if (btn) {
+        btn.style.borderColor = window._boldOn ? 'var(--violet)' : 'var(--border)';
+        btn.style.color = window._boldOn ? 'var(--violet)' : 'var(--text)';
+      }
+    }
+    if (cfg.font_italic != null) {
+      window._italicOn = !!cfg.font_italic;
+      const btn = document.getElementById('btn-italic-toggle');
+      if (btn) {
+        btn.style.borderColor = window._italicOn ? 'var(--violet)' : 'var(--border)';
+        btn.style.color = window._italicOn ? 'var(--violet)' : 'var(--text)';
+      }
+    }
+    if (cfg.sliding_window_enabled != null) {
+      window._slidingOn = !!cfg.sliding_window_enabled;
+      const btn = document.getElementById('btn-sliding-toggle');
+      const valEl = document.getElementById('val-sliding');
+      if (btn) {
+        btn.textContent = 'Fenêtre glissante : ' + (window._slidingOn ? 'ON' : 'OFF');
+        btn.style.borderColor = window._slidingOn ? 'var(--violet)' : 'var(--border)';
+      }
+      if (valEl) valEl.textContent = window._slidingOn ? 'on' : 'off';
+    }
+    // Typewriter animation — same pattern as the other toggles.
+    // Default was OFF (hardcoded in window._animOn init). Now we restore
+    // from config so the saved state survives a page reload.
+    if (cfg.anim_typewriter != null) {
+      window._animOn = !!cfg.anim_typewriter;
+      const btn = document.getElementById('btn-anim-toggle');
+      const valEl = document.getElementById('val-anim');
+      if (btn) {
+        btn.textContent = window._animOn ? 'Animation : ON' : 'Animation : OFF';
+        btn.style.borderColor = window._animOn ? 'var(--violet)' : 'var(--border)';
+      }
+      if (valEl) valEl.textContent = window._animOn ? 'on' : 'off';
+    }
+    // Tier 2 — seed the user-enabled flag from config; the 'state' ws message
+    // will fill in _tier2Available + _tier2Active once the ws connects.
+    if (cfg.tier2_enabled != null) {
+      window._tier2Enabled = !!cfg.tier2_enabled;
+    }
+    try { renderTier2Badge(); } catch {}
+  })
+  .catch(() => {});
+
+// i18n
+const LANG = {
+  en: {
+    title: 'Surtitles Operator',
+    subtitle: 'Live Surtitles System',
+    mode: 'Mode', confidence: 'Confidence', position: 'Position', scene: 'Scene', connection: 'Connection',
+    prevScene: 'Prev Scene', nextScene: 'Next Scene', retreat: 'Retreat', advance: 'Advance', pause: 'Pause', clear: 'Clear',
+    settings: 'Settings',
+    micSens: 'VAD (unused)', matchThr: 'Match threshold', minSpeech: 'Min speech (s)',
+    energyThr: 'Mic sensitivity (low = more sensitive)', fadeDelay: 'Fade delay (s)', fadeDur: 'Fade duration (s)',
+    minDisplay: 'Min display time (s)', contextLines: 'Context lines',
+    slidingToggle: 'Sliding window', slidingWindow: 'Window (s)', slidingHop: 'Hop (s)',
+    tier2Status: 'Tier 2', tier2Threshold: 'Semantic match (Tier 2)',
+    tier2StatsT1: 'Tier 1', tier2StatsT2: 'Tier 2',
+    // Step 1 (2026-05-05): matcher-cap sliders surfaced. Order in labelTexts
+    // matters — these 4 sit between tier2Threshold and minSpeech.
+    mwFwd: 'Forward window (segs)', mwBwd: 'Backward window (segs)',
+    t2MaxSkip: 'Tier 2 max skip (segs)', t2MinStreak: 'Tier 2 activation threshold (no-matches)',
+    fontScale: 'Text size', textX: 'Horizontal position (←/→)', textY: 'Vertical position (↑/↓)', textWidth: 'Max width (line length)',
+    fontFamily: 'Font', fontWeight: 'Weight', fontItalic: 'Italic',
+    animToggle: 'Animation', animSpeed: 'Animation speed (ms/letter)',
+    audioLevel: 'Audio level',
+    micPanel: 'Microphone', micActivate: '▶ Start mic', micStop: '⏸ Stop mic', micInactive: 'Inactive', micListening: 'Listening...', micDenied: 'Mic denied: ',
+    waiting: 'Waiting...', liveLog: 'Live Log', loadingScript: 'Loading script...',
+  },
+  fr: {
+    title: 'Panneau Opérateur',
+    subtitle: 'Système de surtitres — Live Surtitles',
+    mode: 'Mode', confidence: 'Confiance', position: 'Position', scene: 'Scène', connection: 'Connexion',
+    prevScene: 'Scène préc.', nextScene: 'Scène suiv.', retreat: 'Reculer', advance: 'Avancer', pause: 'Pause', clear: 'Effacer',
+    settings: 'Réglages',
+    micSens: 'VAD (inactif)', matchThr: 'Seuil de correspondance', minSpeech: 'Parole minimale (s)',
+    energyThr: 'Sensibilité micro (bas = + sensible)', fadeDelay: 'Délai avant disparition (s)', fadeDur: 'Durée du fondu (s)',
+    minDisplay: 'Durée mini affichage (s)', contextLines: 'Lignes de contexte',
+    slidingToggle: 'Fenêtre glissante', slidingWindow: 'Fenêtre (s)', slidingHop: 'Saut (s)',
+    tier2Status: 'Tier 2', tier2Threshold: 'Correspondance sémantique (Tier 2)',
+    tier2StatsT1: 'Tier 1', tier2StatsT2: 'Tier 2',
+    // Step 1 (2026-05-05): matcher-cap sliders surfaced. Order in labelTexts
+    // matters — these 4 sit between tier2Threshold et minSpeech.
+    mwFwd: 'Fenêtre avant (segs)', mwBwd: 'Fenêtre arrière (segs)',
+    t2MaxSkip: 'Saut max Tier 2 (segs)', t2MinStreak: "Tier 2 — seuil d'activation (no-matches)",
+    fontScale: 'Taille du texte', textX: 'Position horizontale (←/→)', textY: 'Position verticale (↑/↓)', textWidth: 'Largeur max. (longueur de ligne)',
+    fontFamily: 'Police', fontWeight: 'Gras', fontItalic: 'Italique',
+    animToggle: 'Animation', animSpeed: 'Vitesse animation (ms/lettre)',
+    audioLevel: 'Niveau audio',
+    micPanel: 'Microphone', micActivate: '▶ Activer micro', micStop: '⏸ Arrêter micro', micInactive: 'Inactif', micListening: 'Écoute en cours...', micDenied: 'Micro refusé : ',
+    waiting: 'En attente...', liveLog: 'Journal en direct', loadingScript: 'Chargement du script...',
+  }
+};
+let currentLang = 'fr';
+
+function toggleLang() {
+  currentLang = currentLang === 'en' ? 'fr' : 'en';
+  document.getElementById('lang-btn').textContent = currentLang === 'en' ? 'FR' : 'EN';
+  applyLang();
+}
+
+function applyLang() {
+  const t = LANG[currentLang];
+  document.getElementById('t-title').textContent = t.title;
+  document.getElementById('t-subtitle').textContent = t.subtitle;
+  // Labels
+  document.querySelectorAll('.status-item .label').forEach((el, i) => {
+    el.textContent = [t.mode, t.confidence, t.position, t.scene, t.connection][i] || el.textContent;
+  });
+  // Buttons
+  const btns = document.querySelectorAll('.controls button');
+  const btnTexts = [t.prevScene, t.nextScene, t.retreat, t.advance, t.pause, t.clear];
+  const hints = ['[Q]', '[W]', '[Left]', '[Right]', '[Space]', '[Esc]'];
+  btns.forEach((btn, i) => {
+    if (i < btnTexts.length) btn.innerHTML = btnTexts[i] + ' <span class="key-hint">' + hints[i] + '</span>';
+  });
+  // Settings (use querySelectorAll + index 1 — index 0 is now the mic panel header)
+  const settingsHeaders = document.querySelectorAll('.settings h3');
+  if (settingsHeaders.length >= 2) settingsHeaders[1].textContent = t.settings;
+  // Mic panel header (index 0)
+  if (settingsHeaders.length >= 1) settingsHeaders[0].textContent = t.micPanel || 'Microphone';
+  const labels = document.querySelectorAll('.setting-row label');
+  // After merging Police+Bold+Italic into one row, the old fontWeight/fontItalic
+  // labels are gone — only fontFamily ("Police") remains for that row.
+  // NOTE: order must match the DOM order of .setting-row labels. The Tier 2
+  // threshold slider sits immediately after "Seuil de correspondance" in
+  // the left column — keep it at index 2 to match.
+  // Step 1 (2026-05-05): 4 matcher-cap sliders inserted between tier2Threshold
+  // and minSpeech in DOM order. labelTexts must reflect that NEW order or every
+  // label below row 2 ends up displaying the wrong text.
+  const labelTexts = [t.micSens, t.matchThr, t.tier2Threshold,
+                      t.mwFwd, t.mwBwd, t.t2MaxSkip, t.t2MinStreak,
+                      t.minSpeech, t.energyThr, t.fadeDelay, t.fadeDur, t.minDisplay, t.contextLines, t.slidingToggle, t.slidingWindow, t.slidingHop, t.audioLevel, t.fontScale, t.textX, t.textY, t.textWidth, t.fontFamily, t.animToggle, t.animSpeed];
+  labels.forEach((el, i) => { if (i < labelTexts.length) el.textContent = labelTexts[i]; });
+  // Sliding-window toggle button text — mirrors the animation-toggle pattern.
+  const slidingBtn = document.getElementById('btn-sliding-toggle');
+  if (slidingBtn) slidingBtn.textContent = (t.slidingToggle || 'Fenêtre glissante') + ' : ' + (window._slidingOn ? 'ON' : 'OFF');
+  // Other
+  document.getElementById('current-en').textContent = t.waiting;
+  document.querySelector('.log-section h3').textContent = t.liveLog;
+  // Mic panel labels
+  const micLabel = document.getElementById('mic-toggle-label');
+  if (micLabel) micLabel.textContent = window._inlineMicActive ? t.micStop : t.micActivate;
+  const micStatusEl = document.getElementById('mic-status');
+  if (micStatusEl && !window._inlineMicActive) micStatusEl.textContent = t.micInactive;
+  // Tier 2 badge + stats counter (re-render so the localized label sticks).
+  try { renderTier2Badge(); } catch {}
+  const statsEl = document.getElementById('tier2-stats');
+  if (statsEl) {
+    const l1 = t.tier2StatsT1 || 'Tier 1';
+    const l2 = t.tier2StatsT2 || 'Tier 2';
+    const l3 = 'Rescue';
+    statsEl.textContent = `${l1} : ${window._tierStats.t1} | ${l2} : ${window._tierStats.t2} | ${l3} : ${window._tierStats.t3 || 0}`;
+  }
+}
+
+// ── Inline microphone capture (merged from mic.html) ──────────────
+// Captures audio from this browser's mic and streams it to the server
+// over the same WebSocket the operator already uses. Use when operator
+// runs on the same laptop as the mic (typical solo-laptop deployment).
+const INLINE_MIC = {
+  SAMPLE_RATE: 16000,
+  CHUNK_MS: 250,
+  stream: null,
+  audioContext: null,
+  processor: null,
+};
+window._inlineMicActive = false;
+
+// ── Tier 2 semantic matcher toggle + badge state ─────────────────
+// _tier2Available : model files loaded on the server (if false → N/A, no toggle)
+// _tier2Enabled   : user-facing on/off (click to flip, persisted server-side)
+// _tier2Active    : both loaded AND enabled → matcher actually runs
+// Populated from the welcome 'state' message and any 'setting' broadcast.
+window._tier2Available = false;
+window._tier2Enabled = true;   // matches server config.json default
+window._tier2Active = false;
+
+function renderTier2Badge() {
+  const btn = document.getElementById('btn-tier2');
+  if (!btn) return;
+  const t = (LANG && LANG[currentLang]) || {};
+  const label = t.tier2Status || 'Tier 2';
+  let text, color, border, cursor;
+  if (!window._tier2Available) {
+    text = `${label} : N/A`;
+    color = 'var(--red)';
+    border = 'var(--red)';
+    cursor = 'not-allowed';
+  } else if (window._tier2Active) {
+    text = `${label} : ACTIVE`;
+    color = 'var(--violet)';
+    border = 'var(--violet)';
+    cursor = 'pointer';
+  } else {
+    text = `${label} : OFF`;
+    color = 'var(--text2)';
+    border = 'var(--border)';
+    cursor = 'pointer';
+  }
+  btn.textContent = text;
+  btn.style.color = color;
+  btn.style.borderColor = border;
+  btn.style.cursor = cursor;
+}
+
+function toggleTier2() {
+  // N/A state = no model on server, nothing to toggle. Log + early-out.
+  if (!window._tier2Available) {
+    console.warn('Tier 2 unavailable on server — cannot toggle');
+    return;
+  }
+  window._tier2Enabled = !window._tier2Enabled;
+  window._tier2Active = window._tier2Available && window._tier2Enabled;
+  renderTier2Badge();
+  // Persist via existing setting hook; server will fire back a broadcast
+  // confirming tier2_available/tier2_active, which re-syncs the badge.
+  updateSetting('tier2_enabled', window._tier2Enabled);
+}
+
+function applyTier2State(data) {
+  // Called on welcome 'state' (full snapshot) OR on a 'setting' broadcast
+  // after toggle/threshold changes. Fields may be absent on older server
+  // builds, so guard each lookup.
+  if (typeof data.tier2_available === 'boolean') window._tier2Available = data.tier2_available;
+  if (typeof data.tier2_active === 'boolean') window._tier2Active = data.tier2_active;
+  if (typeof data.tier2_enabled === 'boolean') window._tier2Enabled = data.tier2_enabled;
+  if (typeof data.tier2_threshold === 'number') {
+    const s = document.getElementById('set-tier2-threshold');
+    const l = document.getElementById('val-tier2-threshold');
+    if (s) s.value = data.tier2_threshold;
+    if (l) l.textContent = Number(data.tier2_threshold).toFixed(2);
+  }
+  // 'setting' broadcast for tier2_threshold: value is under data.value
+  if (data.key === 'tier2_threshold' && typeof data.value === 'number') {
+    const s = document.getElementById('set-tier2-threshold');
+    const l = document.getElementById('val-tier2-threshold');
+    if (s) s.value = data.value;
+    if (l) l.textContent = Number(data.value).toFixed(2);
+  }
+  renderTier2Badge();
+}
+
+// Step 1 (2026-05-05): keep the matcher-cap sliders in sync with server state.
+// Two input shapes handled:
+//   (a) welcome 'state' broadcast: full snapshot — fields at top-level
+//       (data.match_window_forward, data.tier2_max_skip, etc.)
+//   (b) per-setting broadcast: data.key + data.value (single field)
+function applyMatcherCapState(data) {
+  const fields = [
+    ['match_window_forward',      'set-mw-fwd',        'val-mw-fwd'],
+    ['match_window_backward',     'set-mw-bwd',        'val-mw-bwd'],
+    ['tier2_max_skip',            'set-t2-max-skip',   'val-t2-max-skip'],
+    ['tier2_min_no_match_streak', 'set-t2-min-streak', 'val-t2-min-streak'],
+  ];
+  for (const [key, sliderId, labelId] of fields) {
+    let v = null;
+    // Shape (a): welcome state with field at top-level
+    if (typeof data[key] === 'number') v = data[key];
+    // Shape (b): setting broadcast with key+value
+    else if (data.key === key && typeof data.value === 'number') v = data.value;
+    if (v == null) continue;
+    const s = document.getElementById(sliderId);
+    const l = document.getElementById(labelId);
+    if (s) s.value = v;
+    if (l) l.textContent = Math.round(v);
+  }
+}
+
+// Browser mic processing toggles — default OFF for theater (lapel mic = fixed
+// preamp, AGC/noise suppression hurt more than help). Echo cancel ON by default
+// in case a PA speaker leaks into the mic.
+window._micOpts = { agc: false, noise: false, echo: true };
+window._localMicOn = true; // matches server default (local mic starts at boot)
+function toggleLocalMic() {
+  window._localMicOn = !window._localMicOn;
+  const btn = document.getElementById('btn-local-mic');
+  if (btn) {
+    btn.textContent = 'Local : ' + (window._localMicOn ? 'ON' : 'OFF');
+    btn.style.borderColor = window._localMicOn ? 'var(--violet)' : 'var(--border)';
+    btn.style.color = window._localMicOn ? 'var(--violet)' : 'var(--text2)';
+  }
+  // Send command to server to pause/resume the sounddevice stream
+  send('toggle_local_mic', { enabled: window._localMicOn });
+}
+function toggleMicOpt(key) {
+  const map = { agc: 'btn-agc', noise: 'btn-noise', echo: 'btn-echo' };
+  const labels = { agc: 'AGC', noise: 'Bruit', echo: 'Écho' };
+  window._micOpts[key] = !window._micOpts[key];
+  const btn = document.getElementById(map[key]);
+  if (btn) {
+    const on = window._micOpts[key];
+    btn.textContent = labels[key] + ' : ' + (on ? 'ON' : 'OFF');
+    btn.style.borderColor = on ? 'var(--violet)' : 'var(--border)';
+    btn.style.color = on ? 'var(--violet)' : 'var(--text2)';
+  }
+  // If mic is currently active, restart it to apply new constraints
+  if (window._inlineMicActive) {
+    stopInlineMic();
+    window._inlineMicActive = false;
+    // Small delay to let the stream fully close, then restart
+    setTimeout(() => toggleInlineMic(), 200);
+  }
+}
+
+async function toggleInlineMic() {
+  const btn = document.getElementById('mic-toggle');
+  const label = document.getElementById('mic-toggle-label');
+  const status = document.getElementById('mic-status');
+  const t = LANG[currentLang];
+
+  if (window._inlineMicActive) {
+    stopInlineMic();
+    btn.style.borderColor = '#333';
+    btn.style.color = '#888';
+    label.textContent = t.micActivate;
+    status.textContent = t.micInactive;
+    document.getElementById('mic-level-fill').style.width = '0%';
+    window._inlineMicActive = false;
+    return;
+  }
+
+  try {
+    INLINE_MIC.stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        sampleRate: INLINE_MIC.SAMPLE_RATE,
+        channelCount: 1,
+        echoCancellation: window._micOpts.echo,
+        noiseSuppression: window._micOpts.noise,
+        autoGainControl: window._micOpts.agc,
+      }
+    });
+    INLINE_MIC.audioContext = new (window.AudioContext || window.webkitAudioContext)({
+      sampleRate: INLINE_MIC.SAMPLE_RATE,
+    });
+    const source = INLINE_MIC.audioContext.createMediaStreamSource(INLINE_MIC.stream);
+    INLINE_MIC.processor = INLINE_MIC.audioContext.createScriptProcessor(4096, 1, 1);
+
+    let audioBuffer = [];
+    const samplesPerChunk = Math.round(INLINE_MIC.SAMPLE_RATE * INLINE_MIC.CHUNK_MS / 1000);
+
+    INLINE_MIC.processor.onaudioprocess = (e) => {
+      if (!window._inlineMicActive) return;
+      const input = e.inputBuffer.getChannelData(0);
+      audioBuffer.push(...input);
+      // Local level meter
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      const rms = Math.sqrt(sum / input.length);
+      const level = Math.min(100, rms * 500);
+      document.getElementById('mic-level-fill').style.width = level + '%';
+      // Send chunks
+      while (audioBuffer.length >= samplesPerChunk) {
+        const chunk = audioBuffer.splice(0, samplesPerChunk);
+        sendInlineMicChunk(new Float32Array(chunk));
+      }
+    };
+
+    source.connect(INLINE_MIC.processor);
+    INLINE_MIC.processor.connect(INLINE_MIC.audioContext.destination);
+
+    window._inlineMicActive = true;
+    btn.style.borderColor = 'var(--green)';
+    btn.style.color = 'var(--green)';
+    label.textContent = t.micStop;
+    status.textContent = t.micListening;
+  } catch (err) {
+    btn.style.borderColor = 'var(--red)';
+    btn.style.color = 'var(--red)';
+    status.textContent = t.micDenied + (err.message || err.name || 'unknown');
+    console.error('Mic init failed:', err);
+  }
+}
+
+function stopInlineMic() {
+  if (INLINE_MIC.processor) { try { INLINE_MIC.processor.disconnect(); } catch {} INLINE_MIC.processor = null; }
+  if (INLINE_MIC.audioContext) { try { INLINE_MIC.audioContext.close(); } catch {} INLINE_MIC.audioContext = null; }
+  if (INLINE_MIC.stream) { INLINE_MIC.stream.getTracks().forEach(t => t.stop()); INLINE_MIC.stream = null; }
+}
+
+function sendInlineMicChunk(float32Array) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  // Convert Float32 → Int16, send as binary frame with 0x01 header byte
+  // (server distinguishes audio frames from JSON commands by this header)
+  const int16 = new Int16Array(float32Array.length);
+  for (let i = 0; i < float32Array.length; i++) {
+    const s = Math.max(-1, Math.min(1, float32Array[i]));
+    int16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  const header = new Uint8Array([0x01]);
+  const payload = new Uint8Array(header.length + int16.buffer.byteLength);
+  payload.set(header, 0);
+  payload.set(new Uint8Array(int16.buffer), header.length);
+  ws.send(payload.buffer);
+}
+
+applyLang();
+connect();
+</script>
+</body>
+</html>

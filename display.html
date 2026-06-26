@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surtitles</title>
+<style>
+  :root { --fade-duration: 1.2s; --font-scale: 0.8; --text-x: 44vw; --text-y: 12vh; --text-width: 38vw; --font-family: 'Times New Roman', Times, serif; --font-weight: 400; --font-style: italic; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    background: #000;
+    color: #fff;
+    font-family: var(--font-family);
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+  }
+  #subtitle-container {
+    position: fixed;
+    top: var(--text-y);
+    left: var(--text-x);
+    text-align: left;
+    max-width: var(--text-width);
+    padding: 0;
+    /* Flex column: context lines stack above, current line sits at bottom. */
+    display: flex;
+    flex-direction: column;
+    gap: 0.15em;
+    /* Fix E (v5.6, 2026-04-20): anchor the stack's vertical center on
+       var(--text-y). When context lines appear above #subtitle, shift the
+       container up by half the stack's extra height so the current line
+       ends up above Y and context lines above that. --ctx is updated by
+       renderContextLines / clearContextLines to the number of rendered
+       context lines (0, 1, or 2). 0.675em = 0.5 * 1.35 (line-height).
+       ctx=0 → no offset (matches single-line v5.5 layout exactly). */
+    --ctx: 0;
+    transform: translateY(calc(var(--ctx) * -0.675em));
+    transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1),
+                opacity 0.4s ease;
+  }
+  /* Shared line styling — applied to #subtitle and .context-line. */
+  #subtitle, .context-line {
+    font-size: clamp(calc(0.99rem * var(--font-scale)), calc(1.76vw * var(--font-scale)), calc(1.76rem * var(--font-scale)));
+    line-height: 1.35;
+    font-weight: var(--font-weight);
+    font-style: var(--font-style);
+    letter-spacing: 0.01em;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.8);
+    max-height: 4.5em;
+    overflow: visible;
+    transition: opacity var(--fade-duration) cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  #subtitle {
+    opacity: 1;
+  }
+  #subtitle.fade-in { opacity: 1; }
+  #subtitle.fade-out { opacity: 0; }
+  #subtitle.empty { opacity: 0; transition: opacity 0s; }
+
+  /* Stack-mode context lines — sit ABOVE #subtitle (order in DOM: oldest first).
+     Opacity graded so the audience's eye lands on the bottom (newest = current). */
+  .context-line {
+    opacity: 0.45;
+  }
+  .context-line.context-penultimate {
+    /* The line JUST before current — slightly more visible than context[0]. */
+    opacity: 0.60;
+  }
+  /* Slide-up animation for context lines entering the stack. */
+  .context-line.slide-in {
+    animation: slideUpFade 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  @keyframes slideUpFade {
+    from { transform: translateY(0.4em); opacity: 0; }
+    to   { transform: translateY(0);     opacity: var(--context-opacity, 0.45); }
+  }
+
+  /* Mode indicator — tiny, bottom-right, barely visible */
+  #mode-indicator {
+    position: fixed;
+    bottom: 8px;
+    right: 12px;
+    font-size: 10px;
+    font-family: monospace;
+    opacity: 0.15;
+    color: #666;
+  }
+  #mode-indicator.fallback { color: #f80; opacity: 0.3; }
+</style>
+</head>
+<body>
+<div id="subtitle-container">
+  <div id="subtitle" class="empty"></div>
+</div>
+<div id="mode-indicator"></div>
+<div id="fullscreen-btn" onclick="goFullscreen()" style="position:fixed;top:12px;left:12px;font-size:20px;cursor:pointer;opacity:0.2;z-index:10;" title="Plein ecran">&#x26F6;</div>
+
+<script>
+const subtitleEl = document.getElementById('subtitle');
+const subtitleContainer = document.getElementById('subtitle-container');
+const modeEl = document.getElementById('mode-indicator');
+let ws;
+let reconnectTimer;
+let fadeOutTimer = null;   // timer to begin fade-out after fadeDelay
+let wipeTimer = null;      // timer to wipe state after fade-out animation
+let swapTimer = null;      // timer to swap text after mid-fade-out delay (unused in new logic, kept for safety)
+let fadeDelay = 4;         // seconds after last detection before fade-out (overridden by /config.json on load)
+let fadeDurationMs = 1200; // fade animation duration in ms (overridden by /config.json on load)
+let currentText = '';
+
+// ── v5.6 stack mode state ─────────────────────────────────────────
+// minDisplayS: if > 0, a new subtitle cannot replace the current one until
+// at least minDisplayS seconds have elapsed since the current line started
+// displaying. Newer lines are queued (last one wins) and flushed when the
+// gate releases. 0 disables the gate entirely (legacy v5.5 behavior).
+let minDisplayS = 0;               // overridden by /config.json + subtitle payload
+let lastDisplayStartTs = 0;        // ms epoch when current line started displaying
+let queuedSubtitle = null;         // {text, mode, confidence, holdDurationSeconds, contextArr} — only 1 slot
+let gateReleaseTimer = null;       // timer that fires when the gate releases
+
+// contextLinesCount: number of previous lines rendered stacked ABOVE #subtitle.
+// Server only sends `context` when this is > 0 server-side; display count is
+// derived from the payload's context array length. 0 = legacy single-line.
+let contextLinesCount = 0;         // overridden by /config.json + setting messages
+
+function setFadeDuration(seconds) {
+  fadeDurationMs = Math.max(0, Number(seconds)) * 1000;
+  document.documentElement.style.setProperty('--fade-duration', Number(seconds) + 's');
+}
+
+function setFontScale(scale) {
+  document.documentElement.style.setProperty('--font-scale', Number(scale));
+  // Re-run auto-shrink in case the new size overflows
+  try { fitText(); } catch (e) {}
+}
+
+function setTextX(vw) {
+  document.documentElement.style.setProperty('--text-x', Number(vw) + 'vw');
+}
+
+function setTextY(vh) {
+  document.documentElement.style.setProperty('--text-y', Number(vh) + 'vh');
+}
+
+function setTextWidth(vw) {
+  document.documentElement.style.setProperty('--text-width', Number(vw) + 'vw');
+  try { fitText(); } catch (e) {}
+}
+
+// Font family map: friendly key → CSS stack with safe fallbacks.
+const FONT_STACKS = {
+  'Georgia':         "'Georgia', 'Times New Roman', serif",
+  'Times New Roman': "'Times New Roman', Times, serif",
+  'Garamond':        "'EB Garamond', 'Garamond', 'Georgia', serif",
+  'Helvetica':       "'Helvetica', 'Arial', sans-serif",
+  'Arial':           "'Arial', 'Helvetica', sans-serif",
+  'Inter':           "'Inter', 'Segoe UI', system-ui, sans-serif",
+  'Verdana':         "'Verdana', 'Geneva', sans-serif",
+  'Courier New':     "'Courier New', 'Courier', monospace",
+  'System UI':       "system-ui, -apple-system, 'Segoe UI', sans-serif",
+};
+
+function setFontFamily(name) {
+  const stack = FONT_STACKS[name] || FONT_STACKS['Georgia'];
+  document.documentElement.style.setProperty('--font-family', stack);
+  try { fitText(); } catch (e) {}
+}
+
+function setFontWeight(weight) {
+  // Accept '400'/'700' or 'regular'/'bold'
+  const w = (weight === 'bold' || String(weight) === '700') ? '700' : '400';
+  document.documentElement.style.setProperty('--font-weight', w);
+}
+
+function setFontItalic(italic) {
+  // Accept boolean, 'true'/'false', or 'italic'/'normal'
+  const on = (italic === true || italic === 'true' || italic === 'italic' || italic === 1 || italic === '1');
+  document.documentElement.style.setProperty('--font-style', on ? 'italic' : 'normal');
+}
+
+// ── Typewriter animation state ────────────────────────────────────
+let animTypewriter = false;       // toggled via /config.json + WebSocket
+let animSpeedMs = 35;             // ms per character
+let typeTimer = null;             // active interval handle
+
+function setAnimTypewriter(on) {
+  animTypewriter = (on === true || on === 'true' || on === 1 || on === '1');
+}
+
+function setAnimSpeed(ms) {
+  const v = Number(ms);
+  if (!isNaN(v) && v > 0) animSpeedMs = v;
+}
+
+function cancelTyping() {
+  // If a typewriter animation is in flight, finish it INSTANTLY and reveal the
+  // full target text. This guarantees we never lag behind the actor: a new
+  // subtitle interrupts the animation cleanly.
+  if (typeTimer) {
+    clearInterval(typeTimer);
+    typeTimer = null;
+  }
+}
+
+function startTyping(target) {
+  cancelTyping();
+  // Pre-compute the final font size ONCE using an invisible measurement:
+  // temporarily set the full target, run fitText, then revert to empty.
+  // This avoids running fitText() on every character (each call triggers
+  // layout reflow — on ARM64 Snapdragon browsers, reflow can take 20-50ms,
+  // which throttled animSpeedMs=10 down to ~20 chars/sec actual rate).
+  subtitleEl.textContent = target;
+  try { fitText(); } catch (e) {}
+  const lockedFontSize = subtitleEl.style.fontSize;
+  subtitleEl.textContent = '';
+  // Keep that font size locked for the duration of the animation.
+  // We re-check every 10 characters in case the target grows past the limit
+  // (rare — the fitText above already sized it for the final text).
+  let i = 0;
+  typeTimer = setInterval(() => {
+    i++;
+    subtitleEl.textContent = target.slice(0, i);
+    if (lockedFontSize) subtitleEl.style.fontSize = lockedFontSize;
+    if (i >= target.length) {
+      clearInterval(typeTimer);
+      typeTimer = null;
+    }
+  }, animSpeedMs);
+}
+
+// Load defaults from server config (single source of truth)
+fetch('/config.json')
+  .then(r => r.json())
+  .then(cfg => {
+    if (cfg.fade_delay_s != null) fadeDelay = Number(cfg.fade_delay_s);
+    if (cfg.fade_duration_s != null) setFadeDuration(cfg.fade_duration_s);
+    if (cfg.font_scale != null) setFontScale(cfg.font_scale);
+    if (cfg.text_x != null) setTextX(cfg.text_x);
+    if (cfg.text_y != null) setTextY(cfg.text_y);
+    if (cfg.text_width != null) setTextWidth(cfg.text_width);
+    if (cfg.font_family) setFontFamily(cfg.font_family);
+    if (cfg.font_weight != null) setFontWeight(cfg.font_weight);
+    if (cfg.font_italic != null) setFontItalic(cfg.font_italic);
+    if (cfg.anim_typewriter != null) setAnimTypewriter(cfg.anim_typewriter);
+    if (cfg.anim_speed_ms != null) setAnimSpeed(cfg.anim_speed_ms);
+    if (cfg.min_display_s != null) minDisplayS = Number(cfg.min_display_s);
+    if (cfg.context_lines_count != null) contextLinesCount = Number(cfg.context_lines_count);
+  })
+  .catch(() => {});
+
+function connect() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = window.location.host || 'localhost:8765';
+  ws = new WebSocket(`${proto}//${host}/ws`);
+
+  ws.onopen = () => {
+    console.log('Connected to surtitle server');
+    modeEl.textContent = 'connected';
+  };
+
+  ws.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.type === 'subtitle') {
+        updateSubtitle(data.en, data.mode, data.confidence, data.hold_duration_seconds, data.context, data.min_display_s);
+      }
+      if (data.type === 'setting' && data.key === 'fade_delay') {
+        fadeDelay = Number(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'fade_duration') {
+        setFadeDuration(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'font_scale') {
+        setFontScale(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'text_x') {
+        setTextX(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'text_y') {
+        setTextY(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'text_width') {
+        setTextWidth(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'font_family') {
+        setFontFamily(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'font_weight') {
+        setFontWeight(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'font_italic') {
+        setFontItalic(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'anim_typewriter') {
+        setAnimTypewriter(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'anim_speed_ms') {
+        setAnimSpeed(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'min_display') {
+        minDisplayS = Number(data.value);
+      }
+      if (data.type === 'setting' && data.key === 'context_lines') {
+        contextLinesCount = Number(data.value);
+        // If operator just disabled stack mode, clear any context lines
+        // currently rendered above #subtitle.
+        if (contextLinesCount === 0) clearContextLines();
+      }
+    } catch {}
+  };
+
+  ws.onclose = () => {
+    modeEl.textContent = 'disconnected';
+    modeEl.className = 'fallback';
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, 2000);
+  };
+
+  ws.onerror = () => ws.close();
+}
+
+function fitText() {
+  // Auto-shrink font if text overflows 3 lines
+  const el = subtitleEl;
+  const maxHeight = window.innerHeight * 0.35;
+  let size = parseFloat(window.getComputedStyle(el).fontSize);
+  const minSize = 14;
+  el.style.fontSize = '';
+  while (el.scrollHeight > maxHeight && size > minSize) {
+    size -= 1;
+    el.style.fontSize = size + 'px';
+  }
+}
+
+// Remove all .context-line children from the container. Called when stack
+// mode is disabled, on manual clear, or on fade-out completion.
+// Fix E (v5.6, 2026-04-20): also reset --ctx to 0 so the container
+// transition slides back down to the original Y smoothly.
+function clearContextLines() {
+  const existing = subtitleContainer.querySelectorAll('.context-line');
+  existing.forEach(el => el.remove());
+  subtitleContainer.style.setProperty('--ctx', '0');
+}
+
+// Update the --ctx CSS variable on the container to match the current
+// number of rendered context lines. Used by Fix E to anchor the stack's
+// vertical center on var(--text-y).
+function updateContextCountCSS(count) {
+  subtitleContainer.style.setProperty('--ctx', String(count));
+}
+
+// Render context lines above #subtitle based on the contextArr received.
+// contextArr: [oldest, ..., penultimate] (server order: oldest first).
+// We insert them as siblings before #subtitle (so flex-column puts them on top).
+// Pass renderSlide=true to animate a slide-up entrance for the newest
+// context line (the one that JUST entered the stack because current_pos moved).
+//
+// Fix F (v5.6, 2026-04-20): diff-based update. Reuses existing DOM nodes
+// when text matches (no animation re-trigger). Updates text in place when
+// it changes. Only creates new nodes for missing slots, and only animates
+// the NEWEST created context line (the one that was 'current' before the
+// match, sliding up naturally). No more black-flash between renders.
+function renderContextLines(contextArr, renderSlide) {
+  const desired = (contextArr || []).slice(-contextLinesCount);
+  // Filter blanks the same way the old code did (skip empty strings).
+  const desiredClean = desired.filter(t => t && t.trim());
+
+  const existing = Array.from(subtitleContainer.querySelectorAll('.context-line'));
+
+  // Fix D preserved: early-return if the existing DOM already matches.
+  if (existing.length === desiredClean.length) {
+    let same = true;
+    for (let i = 0; i < existing.length; i++) {
+      if (existing[i].textContent !== desiredClean[i]) { same = false; break; }
+    }
+    if (same) {
+      updateContextCountCSS(existing.length);
+      return;
+    }
+  }
+
+  // Nothing desired → clear and bail.
+  if (desiredClean.length === 0 || contextLinesCount === 0) {
+    clearContextLines();
+    return;
+  }
+
+  // Walk desired from oldest to newest. Reuse existing[i] when present.
+  for (let i = 0; i < desiredClean.length; i++) {
+    const text = desiredClean[i];
+    const isPenultimate = (i === desiredClean.length - 1);
+    let node = existing[i];
+
+    if (node) {
+      // Reuse existing node. Only update text if it differs (avoids
+      // re-triggering any CSS transitions on textContent set).
+      if (node.textContent !== text) {
+        node.textContent = text;
+      }
+      // Strip any lingering slide-in class from a prior render so reuse
+      // doesn't re-animate.
+      node.classList.remove('slide-in');
+    } else {
+      // Create a new node for this slot.
+      node = document.createElement('div');
+      node.className = 'context-line';
+      node.textContent = text;
+      // Always insert RIGHT BEFORE #subtitle. Each successive insert puts
+      // the newer node directly above #subtitle, pushing older inserts
+      // further up — preserves chronological order top→bottom.
+      //
+      // Previously used existing[i-1].nextSibling / subtitleContainer.firstChild,
+      // but `existing` is a stale snapshot (pre-loop), so at i>=1 it returned
+      // the previous INSERTED node's position and insertBefore put the new
+      // node ABOVE the older one — reversing order. Bug fixed 2026-04-23.
+      subtitleContainer.insertBefore(node, subtitleEl);
+      // Only animate the NEWEST newly-created context line — that's the
+      // one that was 'current' before the match, sliding up naturally.
+      if (renderSlide && isPenultimate) {
+        node.classList.add('slide-in');
+      }
+    }
+
+    // Opacity grading: last slot = penultimate (0.60), others = 0.45.
+    node.classList.remove('context-penultimate');
+    node.style.setProperty('--context-opacity', '0.45');
+    if (isPenultimate) {
+      node.classList.add('context-penultimate');
+      node.style.setProperty('--context-opacity', '0.60');
+    }
+  }
+
+  // Remove any extra existing nodes past desiredClean.length.
+  for (let i = desiredClean.length; i < existing.length; i++) {
+    existing[i].remove();
+  }
+
+  updateContextCountCSS(desiredClean.length);
+}
+
+// The actual paint of a new subtitle, with all timers and rendering.
+// This is called either directly by updateSubtitle (no gate) or by the
+// gate release timer when min_display has elapsed.
+function paintSubtitle(text, mode, confidence, holdDurationSeconds, contextArr) {
+  // Cancel ALL pending timers — we're starting fresh
+  if (fadeOutTimer) { clearTimeout(fadeOutTimer); fadeOutTimer = null; }
+  if (wipeTimer)    { clearTimeout(wipeTimer);    wipeTimer = null; }
+  if (swapTimer)    { clearTimeout(swapTimer);    swapTimer = null; }
+
+  // Stack mode: render context lines ABOVE #subtitle. Slide-in animation
+  // on the newest context line signals the line that just moved up.
+  // Note: if contextLinesCount is 0, renderContextLines is a no-op.
+  renderContextLines(contextArr || [], true);
+
+  if (text !== currentText) {
+    cancelTyping();
+    subtitleEl.style.fontSize = '';
+    if (animTypewriter) {
+      startTyping(text);
+    } else {
+      subtitleEl.textContent = text;
+      fitText();
+    }
+    currentText = text;
+  }
+
+  // Always ensure visible
+  subtitleEl.classList.remove('fade-out');
+  subtitleEl.classList.remove('empty');
+  subtitleEl.classList.add('fade-in');
+
+  // Record display start timestamp for the min_display gate on NEXT match.
+  lastDisplayStartTs = Date.now();
+
+  // Per-seg hold override (epitaph beat, etc.)
+  const effectiveDelay = (holdDurationSeconds != null && holdDurationSeconds > 0)
+    ? Number(holdDurationSeconds)
+    : fadeDelay;
+
+  fadeOutTimer = setTimeout(() => {
+    fadeOutTimer = null;
+    subtitleEl.classList.remove('fade-in');
+    subtitleEl.classList.add('fade-out');
+    // Fade out context lines in sync with the main line.
+    const ctx = subtitleContainer.querySelectorAll('.context-line');
+    ctx.forEach(el => { el.style.opacity = '0'; });
+
+    wipeTimer = setTimeout(() => {
+      wipeTimer = null;
+      currentText = '';
+      subtitleEl.textContent = '';
+      subtitleEl.className = 'empty';
+      clearContextLines();
+    }, fadeDurationMs + 100);
+  }, effectiveDelay * 1000);
+
+  // Mode indicator
+  if (mode === 'A') {
+    modeEl.textContent = 'LIVE';
+    modeEl.className = 'fallback';
+  } else {
+    modeEl.textContent = '';
+    modeEl.className = '';
+  }
+}
+
+function updateSubtitle(text, mode, confidence, holdDurationSeconds, contextArr, payloadMinDisplayS) {
+  if (!text || !text.trim()) {
+    // Explicit clear signal from server (operator clicked "Clear" or
+    // gotoStart). Cancel all pending timers and the queued subtitle so
+    // nothing renders, then fade out current content immediately. Without
+    // this, gotoStart() which sends goto(0)+clear was flashing seg 0 on
+    // the screen because updateSubtitle previously returned early and
+    // waited for the natural fade timer (Joris report 2026-04-23).
+    if (fadeOutTimer)    { clearTimeout(fadeOutTimer);    fadeOutTimer = null; }
+    if (wipeTimer)       { clearTimeout(wipeTimer);       wipeTimer = null; }
+    if (swapTimer)       { clearTimeout(swapTimer);       swapTimer = null; }
+    if (gateReleaseTimer){ clearTimeout(gateReleaseTimer);gateReleaseTimer = null; }
+    queuedSubtitle = null;
+    cancelTyping();
+    subtitleEl.classList.remove('fade-in');
+    subtitleEl.classList.add('fade-out');
+    // Also fade context lines in sync, then wipe.
+    const ctx = subtitleContainer.querySelectorAll('.context-line');
+    ctx.forEach(el => { el.style.opacity = '0'; });
+    wipeTimer = setTimeout(() => {
+      wipeTimer = null;
+      currentText = '';
+      subtitleEl.textContent = '';
+      subtitleEl.className = 'empty';
+      clearContextLines();
+    }, fadeDurationMs + 100);
+    return;
+  }
+
+  // Server can send min_display_s in the payload, which overrides the client
+  // config cache (e.g. operator just changed the slider).
+  if (payloadMinDisplayS != null) {
+    minDisplayS = Number(payloadMinDisplayS);
+  }
+
+  // Same text re-detected: just refresh visibility + reset the fade timer.
+  // No gate needed (we're not replacing anything).
+  if (text === currentText) {
+    paintSubtitle(text, mode, confidence, holdDurationSeconds, contextArr);
+    return;
+  }
+
+  // v5.6 min_display gate: if the current line hasn't been visible long
+  // enough, QUEUE the new subtitle. When the gate releases, we paint
+  // whatever is queued (last-one-wins — a fresher line overrides the pending).
+  const now = Date.now();
+  const elapsedMs = now - lastDisplayStartTs;
+  const gateMs = Math.max(0, minDisplayS * 1000);
+
+  if (gateMs > 0 && elapsedMs < gateMs && lastDisplayStartTs > 0) {
+    // Queue this subtitle and set a release timer (if not already set).
+    queuedSubtitle = { text, mode, confidence, holdDurationSeconds, contextArr };
+    if (!gateReleaseTimer) {
+      const waitMs = gateMs - elapsedMs;
+      gateReleaseTimer = setTimeout(() => {
+        gateReleaseTimer = null;
+        if (queuedSubtitle) {
+          const q = queuedSubtitle;
+          queuedSubtitle = null;
+          paintSubtitle(q.text, q.mode, q.confidence, q.holdDurationSeconds, q.contextArr);
+        }
+      }, waitMs);
+    }
+    return;
+  }
+
+  // Gate passed (or disabled): paint now.
+  paintSubtitle(text, mode, confidence, holdDurationSeconds, contextArr);
+}
+
+function goFullscreen() {
+  const el = document.documentElement;
+  if (el.requestFullscreen) el.requestFullscreen();
+  else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+  else if (el.msRequestFullscreen) el.msRequestFullscreen();
+  document.getElementById('fullscreen-btn').style.display = 'none';
+}
+
+// Auto-hide cursor after 3s of no movement
+let cursorTimer;
+document.addEventListener('mousemove', () => {
+  document.body.style.cursor = 'default';
+  clearTimeout(cursorTimer);
+  cursorTimer = setTimeout(() => { document.body.style.cursor = 'none'; }, 3000);
+});
+
+// Press F or double-click to toggle fullscreen
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'f' || e.key === 'F' || e.key === 'F11') {
+    e.preventDefault();
+    goFullscreen();
+  }
+});
+document.addEventListener('dblclick', goFullscreen);
+
+connect();
+</script>
+</body>
+</html>

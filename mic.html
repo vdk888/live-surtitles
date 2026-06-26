@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surtitles — Remote Mic</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0f;
+    color: #e0e0e8;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  h1 { font-size: 18px; margin-bottom: 8px; }
+  .subtitle { color: #888; font-size: 13px; margin-bottom: 32px; }
+  #mic-btn {
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    border: 3px solid #333;
+    background: #1a1a2e;
+    color: #888;
+    font-size: 40px;
+    cursor: pointer;
+    transition: all 0.3s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #mic-btn.active {
+    border-color: #4cde80;
+    background: rgba(76, 222, 128, 0.1);
+    color: #4cde80;
+    animation: pulse-ring 2s infinite;
+  }
+  #mic-btn.error {
+    border-color: #f04060;
+    color: #f04060;
+  }
+  @keyframes pulse-ring {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(76, 222, 128, 0.3); }
+    50% { box-shadow: 0 0 0 20px rgba(76, 222, 128, 0); }
+  }
+  #status {
+    margin-top: 24px;
+    font-size: 13px;
+    color: #888;
+    text-align: center;
+  }
+  #level-bar {
+    width: 200px;
+    height: 6px;
+    background: #1a1a2e;
+    border-radius: 3px;
+    margin-top: 16px;
+    overflow: hidden;
+  }
+  #level-fill {
+    height: 100%;
+    width: 0%;
+    background: #4cde80;
+    border-radius: 3px;
+    transition: width 0.1s;
+  }
+  .info {
+    margin-top: 32px;
+    font-size: 11px;
+    color: #555;
+    text-align: center;
+    max-width: 300px;
+    line-height: 1.6;
+  }
+  #connection {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 20px;
+    background: #1a1a2e;
+    border: 1px solid #333;
+  }
+  #connection.connected { border-color: #4cde80; color: #4cde80; }
+  #connection.disconnected { border-color: #f04060; color: #f04060; }
+</style>
+</head>
+<body>
+
+<div id="connection" class="disconnected">disconnected</div>
+
+<div style="display:flex;align-items:center;gap:12px;">
+  <h1 id="t-title">Remote Microphone</h1>
+  <button onclick="toggleLang()" style="background:#1a1a2e;border:1px solid #333;border-radius:20px;color:#888;padding:3px 10px;font-size:11px;cursor:pointer;" id="lang-btn">FR</button>
+</div>
+<p class="subtitle" id="t-subtitle">Hugo Surtitles</p>
+
+<button id="mic-btn" onclick="toggleMic()">&#127908;</button>
+
+<div id="level-bar"><div id="level-fill"></div></div>
+<div id="status" data-en="Tap to start" data-fr="Appuyez pour demarrer">Tap to start</div>
+
+<div class="info" id="t-info" data-en="Audio is captured from your device microphone and streamed to the surtitle server for real-time transcription and translation." data-fr="L'audio est capture depuis le microphone de votre appareil et transmis au serveur de surtitres pour la transcription et la traduction en temps reel.">
+  Audio is captured from your device microphone and streamed to the surtitle server for real-time transcription and translation.
+</div>
+
+<script>
+let ws;
+let mediaStream;
+let audioContext;
+let processor;
+let isRecording = false;
+const SAMPLE_RATE = 16000;
+const CHUNK_MS = 250; // Send audio every 250ms
+
+function connect() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = window.location.host || 'localhost:8765';
+  ws = new WebSocket(`${proto}//${host}/ws`);
+
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    document.getElementById('connection').textContent = 'connected';
+    document.getElementById('connection').className = 'connected';
+  };
+
+  ws.onclose = () => {
+    document.getElementById('connection').textContent = 'disconnected';
+    document.getElementById('connection').className = 'disconnected';
+    setTimeout(connect, 2000);
+  };
+
+  ws.onerror = () => ws.close();
+  ws.onmessage = () => {}; // Ignore server messages on mic page
+}
+
+async function toggleMic() {
+  const btn = document.getElementById('mic-btn');
+  const status = document.getElementById('status');
+
+  if (isRecording) {
+    stopRecording();
+    btn.classList.remove('active');
+    status.textContent = 'Stopped';
+    return;
+  }
+
+  try {
+    // Request mic permission
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        sampleRate: SAMPLE_RATE,
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+      }
+    });
+
+    audioContext = new (window.AudioContext || window.webkitAudioContext)({
+      sampleRate: SAMPLE_RATE,
+    });
+
+    const source = audioContext.createMediaStreamSource(mediaStream);
+
+    // Use ScriptProcessorNode (deprecated but widely supported) or AudioWorklet
+    const bufferSize = Math.round(SAMPLE_RATE * CHUNK_MS / 1000);
+    processor = audioContext.createScriptProcessor(4096, 1, 1);
+
+    let audioBuffer = [];
+    const samplesPerChunk = Math.round(SAMPLE_RATE * CHUNK_MS / 1000);
+
+    processor.onaudioprocess = (e) => {
+      if (!isRecording) return;
+
+      const input = e.inputBuffer.getChannelData(0);
+      audioBuffer.push(...input);
+
+      // Update level meter
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      const rms = Math.sqrt(sum / input.length);
+      const level = Math.min(100, rms * 500);
+      document.getElementById('level-fill').style.width = level + '%';
+
+      // Send chunks
+      while (audioBuffer.length >= samplesPerChunk) {
+        const chunk = audioBuffer.splice(0, samplesPerChunk);
+        sendAudioChunk(new Float32Array(chunk));
+      }
+    };
+
+    source.connect(processor);
+    processor.connect(audioContext.destination);
+
+    isRecording = true;
+    btn.classList.add('active');
+    status.textContent = 'Listening...';
+
+  } catch (err) {
+    btn.classList.add('error');
+    status.textContent = 'Mic access denied: ' + err.message;
+    console.error(err);
+  }
+}
+
+function stopRecording() {
+  isRecording = false;
+  if (processor) {
+    processor.disconnect();
+    processor = null;
+  }
+  if (audioContext) {
+    audioContext.close();
+    audioContext = null;
+  }
+  if (mediaStream) {
+    mediaStream.getTracks().forEach(t => t.stop());
+    mediaStream = null;
+  }
+  document.getElementById('level-fill').style.width = '0%';
+}
+
+function sendAudioChunk(float32Array) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+  // Convert Float32 to Int16 for smaller payload
+  const int16 = new Int16Array(float32Array.length);
+  for (let i = 0; i < float32Array.length; i++) {
+    const s = Math.max(-1, Math.min(1, float32Array[i]));
+    int16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+
+  // Send as binary with a header byte to distinguish from JSON commands
+  const header = new Uint8Array([0x01]); // 0x01 = audio data
+  const payload = new Uint8Array(header.length + int16.buffer.byteLength);
+  payload.set(header, 0);
+  payload.set(new Uint8Array(int16.buffer), header.length);
+
+  ws.send(payload.buffer);
+}
+
+// i18n
+let currentLang = 'en';
+const MIC_LANG = {
+  en: { title: 'Remote Microphone', subtitle: 'Hugo Surtitles', tap: 'Tap to start', listening: 'Listening...', stopped: 'Stopped', denied: 'Mic access denied: ' },
+  fr: { title: 'Microphone distant', subtitle: 'Hugo Surtitres', tap: 'Appuyez pour demarrer', listening: 'Ecoute en cours...', stopped: 'Arrete', denied: 'Acces micro refuse : ' },
+};
+function toggleLang() {
+  currentLang = currentLang === 'en' ? 'fr' : 'en';
+  document.getElementById('lang-btn').textContent = currentLang === 'en' ? 'FR' : 'EN';
+  const t = MIC_LANG[currentLang];
+  document.getElementById('t-title').textContent = t.title;
+  document.getElementById('t-subtitle').textContent = t.subtitle;
+  if (!isRecording) document.getElementById('status').textContent = t.tap;
+  document.getElementById('t-info').textContent = document.getElementById('t-info').getAttribute('data-' + currentLang);
+}
+
+connect();
+</script>
+</body>
+</html>

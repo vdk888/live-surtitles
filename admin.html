@@ -1,0 +1,2998 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surtitles — Cockpit</title>
+<!--
+  Hugo Surtitles — Developer Cockpit (Phase 1 / T6 skeleton)
+
+  Purpose: real-time visibility into the matcher pipeline so Joris (developer/PM)
+  can watch what's happening inside Tier 1 / Tier 2 / Tier 3 cascade and tune
+  sliders intelligently. The operator runs the operator panel; this is *behind*
+  the scenes — like an editor's timeline view.
+
+  THIS PHASE: skeleton only. Time axis, playhead, drag-to-scroll, zoom, WS
+  connection, state buffers, mock mode. Phase 2 adds the actual rows
+  (script ribbon, cascade depth, confidence scatter, pace, audio energy,
+  settings strip) — all of which plug into the shared timeToX() mapping
+  and the row-slot infrastructure already wired below.
+-->
+<style>
+  /* Palette — sits in the same family as operator.html but shifted toward
+     the technical/monospace developer look the spec calls for. */
+  :root {
+    --bg: #0d0d18;
+    --surface: #14141e;
+    --surface2: #1a1a28;
+    --border: #2a2a3a;
+    --border2: #3a3a4d;
+    --text: #d8d8e8;
+    --text2: #8888a0;
+    --text3: #5a5a78;
+    --violet: #9a7bd1;
+    --green: #7ed47e;
+    --red: #e07b7b;
+    --orange: #e0a87b;
+    --grid: rgba(255,255,255,0.04);
+    --grid-major: rgba(255,255,255,0.08);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Times New Roman", Times, serif;
+    font-size: 13px;
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* HEADER ------------------------------------------------------- */
+  .header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 16px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .header-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .header-row.title-row { gap: 16px; }
+  .title {
+    font-family: "Times New Roman", Times, serif;
+    font-size: 18px;
+    font-weight: bold;
+    letter-spacing: 0.02em;
+  }
+  .title .v { color: var(--violet); font-size: 12px; margin-left: 6px; font-family: "SF Mono", Menlo, Consolas, monospace; }
+  .clock {
+    font-family: "SF Mono", Menlo, Consolas, "Courier New", monospace;
+    font-size: 13px;
+    color: var(--text);
+    background: #000;
+    padding: 4px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+  }
+  .clock .total { color: var(--text2); }
+  .live-badge {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--green);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .live-badge::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 6px var(--green);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  .live-badge.disconnected { color: var(--red); }
+  .live-badge.disconnected::before { background: var(--red); box-shadow: 0 0 6px var(--red); animation: none; }
+  .live-badge.paused { color: var(--orange); }
+  .live-badge.paused::before { background: var(--orange); box-shadow: 0 0 6px var(--orange); animation: none; }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+  .session-id {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--text2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 320px;
+  }
+  .spacer { flex: 1; }
+
+  /* Buttons */
+  button, .seg-control {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 12px;
+    color: var(--text);
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    line-height: 1.4;
+  }
+  button:hover:not(:disabled) { background: #21213a; border-color: var(--violet); }
+  button.active { background: var(--violet); border-color: var(--violet); color: #fff; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.warn { border-color: var(--orange); color: var(--orange); }
+  button.warn:hover { background: rgba(224, 168, 123, 0.12); }
+  button.primary { border-color: var(--violet); color: var(--violet); }
+  button.primary:hover { background: rgba(154, 123, 209, 0.12); }
+  button.danger:hover { border-color: var(--red); color: var(--red); }
+
+  /* Big GOTO Expected button — operator can scan it from across the room.
+     Multi-line: header (seg + drift) + FR preview of expected segment. */
+  button.btn-goto-big {
+    flex: 1 1 auto;
+    min-width: 360px;
+    max-width: 720px;
+    padding: 10px 16px;
+    font-family: "Times New Roman", Georgia, serif;
+    text-align: left;
+    line-height: 1.25;
+    white-space: normal;
+    border-width: 2px;
+  }
+  button.btn-goto-big .goto-head {
+    display: block;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 4px;
+    letter-spacing: 0.02em;
+  }
+  button.btn-goto-big .goto-fr {
+    display: block;
+    font-size: 17px;
+    font-style: italic;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    /* Limit to 2 lines so the button doesn't blow up the header */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  button.btn-goto-big:disabled .goto-fr {
+    color: var(--text2);
+  }
+
+  .zoom-group {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .zoom-group button {
+    border: none;
+    border-radius: 0;
+    border-right: 1px solid var(--border);
+  }
+  .zoom-group button:last-child { border-right: none; }
+  .zoom-group button.active { background: var(--violet); }
+
+  .label-tag {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 10px;
+    color: var(--text2);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-right: 4px;
+  }
+
+  /* CANVAS AREA -------------------------------------------------- */
+  .canvas-wrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background: var(--bg);
+    cursor: grab;
+  }
+  .canvas-wrap.dragging { cursor: grabbing; }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .row-labels {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 100%;
+    pointer-events: none;
+    /* Phase 2 will pin row labels to the left edge here */
+  }
+
+  /* Tooltip / hover info */
+  .hover-info {
+    position: absolute;
+    pointer-events: none;
+    background: rgba(20, 20, 30, 0.95);
+    border: 1px solid var(--border2);
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--text);
+    z-index: 10;
+    display: none;
+    white-space: nowrap;
+  }
+
+  /* Flash banner for action feedback. Anchored bottom-left so it
+     doesn't cover the header controls (legend / scale buttons). */
+  .flash {
+    position: fixed;
+    bottom: 24px;
+    left: 16px;
+    background: var(--surface2);
+    border: 1px solid var(--violet);
+    border-left: 4px solid var(--violet);
+    border-radius: 4px;
+    padding: 8px 14px;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--text);
+    z-index: 100;
+    max-width: 420px;
+    opacity: 0;
+    transform: translateY(10px);
+    transition: opacity 0.2s, transform 0.2s;
+    pointer-events: none;
+  }
+  .flash.show { opacity: 1; transform: translateY(0); }
+  .flash.error { border-color: var(--red); border-left-color: var(--red); }
+  .flash.success { border-color: var(--green); border-left-color: var(--green); }
+
+  /* Mock-mode pill — kept inline in the header row instead of a fixed
+     overlay (which used to cover the settings strip values at the
+     bottom of the canvas). The LIVE badge already shows MOCK, so this
+     pill is removed entirely; we keep the .mock-banner class for
+     backwards-compatibility but never display it. */
+  .mock-banner {
+    display: none !important;
+  }
+
+  /* Custom modal — replaces native prompt/confirm so the dev tool
+     keeps a consistent dark aesthetic and doesn't yank focus to a
+     browser-chrome dialog mid-show. */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    z-index: 200;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal {
+    background: var(--surface);
+    border: 1px solid var(--border2);
+    border-radius: 8px;
+    padding: 18px 20px 14px;
+    min-width: 360px;
+    max-width: 540px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  }
+  .modal h3 {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px;
+    font-weight: bold;
+    color: var(--text);
+    margin-bottom: 8px;
+    letter-spacing: 0.02em;
+  }
+  .modal .body {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 12px;
+    color: var(--text2);
+    margin-bottom: 14px;
+    line-height: 1.55;
+    white-space: pre-line;
+  }
+  .modal .body strong { color: var(--text); font-weight: bold; }
+  .modal input[type="text"] {
+    width: 100%;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 8px 10px;
+    color: var(--text);
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 12px;
+    margin-bottom: 14px;
+    outline: none;
+  }
+  .modal input[type="text"]:focus { border-color: var(--violet); }
+  .modal .actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+
+  /* Color legend (header right) */
+  .legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 10px;
+    color: var(--text2);
+  }
+  .legend .dot {
+    display: inline-block;
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .legend .item { display: inline-flex; align-items: center; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="header-row title-row">
+    <div class="title">Hugo Surtitles — Cockpit<span class="v" id="version-tag">v5.7</span></div>
+    <div class="clock" id="show-clock" title="Horloge depuis le premier événement de télémétrie">--:--:-- <span class="total">/ ~01:15:00</span></div>
+    <div class="live-badge" id="live-badge">LIVE</div>
+    <div class="session-id" id="session-id" title="Session courante">session: —</div>
+    <div class="spacer"></div>
+  </div>
+
+  <div class="header-row">
+    <button id="btn-pause" onclick="togglePause()" title="Geler la lecture du playhead. Les événements continuent d'arriver mais le canvas n'avance plus.">⏸ Pause</button>
+    <button id="btn-goto" class="primary btn-goto-big" onclick="confirmGoto()" title="Sauter à la position attendue (segment estimé d'après le rythme du spectacle).">
+      <span class="goto-head">🎯 GOTO Expected (—)</span>
+      <span class="goto-fr">—</span>
+    </button>
+    <button id="btn-mark" onclick="addMark()" title="Marquer un instant remarquable sur la timeline (ex: 'Operator missed cue here').">📍 Mark</button>
+    <button id="btn-snapshot" onclick="downloadSnapshot()" title="Télécharger l'état complet de la session courante (JSON).">💾 Snapshot</button>
+    <button id="btn-live" onclick="returnToLive()" title="Retourner au bord live (dbl-clic sur le canvas fait pareil).">⏭ Live</button>
+
+    <div class="spacer"></div>
+
+    <span class="legend" title="Couleurs des événements de matching">
+      <span class="item"><span class="dot" style="background:#7ed47e"></span>Tier 1</span>
+      <span class="item"><span class="dot" style="background:#9a7bd1"></span>Tier 2</span>
+      <span class="item"><span class="dot" style="background:#e07b7b"></span>Emergency</span>
+    </span>
+
+    <span class="label-tag">Scale</span>
+    <div class="zoom-group" id="zoom-group">
+      <button data-zoom="30s" onclick="setZoom('30s')" title="Vue rapprochée — 30 secondes visibles">30s</button>
+      <button data-zoom="2min" class="active" onclick="setZoom('2min')" title="Vue intermédiaire — 2 minutes visibles">2min</button>
+      <button data-zoom="10min" onclick="setZoom('10min')" title="Vue large — 10 minutes visibles">10min</button>
+    </div>
+  </div>
+</div>
+
+<div class="canvas-wrap" id="canvas-wrap">
+  <canvas id="cockpit-canvas"></canvas>
+  <div class="row-labels" id="row-labels"></div>
+  <div class="hover-info" id="hover-info"></div>
+</div>
+
+<div class="flash" id="flash"></div>
+<div class="mock-banner" id="mock-banner" style="display:none;">MOCK MODE — synthetic data</div>
+
+<!-- Custom modal -->
+<div class="modal-backdrop" id="modal-backdrop">
+  <div class="modal">
+    <h3 id="modal-title">—</h3>
+    <div class="body" id="modal-body">—</div>
+    <input type="text" id="modal-input" style="display:none;" />
+    <div class="actions">
+      <button id="modal-cancel">Cancel</button>
+      <button id="modal-ok" class="primary">OK</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* =================================================================
+   Hugo Surtitles Cockpit — Phase 1 skeleton
+   =================================================================
+   Code organization:
+     1. Constants & state
+     2. URL / mock detection
+     3. Telemetry buffers
+     4. Time-coordinate system
+     5. Canvas rendering (header axis + row slots + playhead)
+     6. Drag-to-scroll & zoom
+     7. WebSocket handling
+     8. REST API calls
+     9. UI controls (buttons, flash banners)
+    10. Mock data generator
+    11. Bootstrap
+*/
+
+/* -----------------------------------------------------------------
+   1. Constants & state
+   ----------------------------------------------------------------- */
+
+// Three discrete zoom levels per spec. Each defines the *target*
+// number of seconds visible in the chart area. We compute the actual
+// pxPerSec at render time as chart_width / target_seconds so the zoom
+// label stays truthful no matter the window width. The previous fixed
+// pxPerSec values made "2min" actually show ~9min on a 1490px window.
+const ZOOM_LEVELS = {
+  '30s':  { targetSec: 30,   label: '30s' },
+  '2min': { targetSec: 120,  label: '2min' },
+  '10min':{ targetSec: 600,  label: '10min' },
+};
+
+// Row layout for the canvas. Each row declares a *flex weight* — the
+// available canvas height (minus axis) is divided proportionally so the
+// stack always fills the viewport instead of leaving 300px of black at
+// the bottom. Min heights guarantee legibility on a short window.
+const ROWS = [
+  { id: 'script',      label: 'Script',         minPx: 90, flex: 2.2 },
+  { id: 'cascade',     label: 'Cascade',        minPx: 56, flex: 1.4 },
+  { id: 'confidence',  label: 'Confidence',     minPx: 70, flex: 1.7 },
+  { id: 'pace',        label: 'Pace',           minPx: 48, flex: 1.0 },
+  { id: 'audio',       label: 'Audio',          minPx: 48, flex: 1.0 },
+  { id: 'settings',    label: 'Settings',       minPx: 90, flex: 1.7 },
+];
+const AXIS_HEIGHT_PX = 22;       // top axis (time labels)
+const LABEL_GUTTER_PX = 110;     // left gutter for row labels
+const RIGHT_PADDING_PX = 24;     // space after playhead so events don't kiss the edge
+
+const state = {
+  // Timing
+  t0: null,             // earliest telemetry timestamp seen (server's clock — could
+                        // be epoch OR monotonic, we don't care; we just use it as origin
+                        // for graph-X-coordinate purposes ONLY, never the displayed clock)
+  latestTs: null,       // most recent telemetry timestamp seen — drives the LIVE right
+                        // edge. Server's time.monotonic() is not wall-clock so we can't
+                        // use Date.now() to advance the clock. Updated on every event.
+  latestTsLocalAt: null,// Date.now()/1000 at the moment latestTs was received, used to
+                        // smoothly interpolate between 1Hz telemetry ticks.
+  showStartedAt: null,  // When SHOW_STARTED fires (Step 3 anchor on the server), the
+                        // cockpit clock starts ticking. Before that, clock displays
+                        // 00:00:00. Set from welcome 'state' or 'telemetry_periodic'
+                        // messages — server emits as time.monotonic() seconds.
+  nowSec: null,         // current show-clock seconds (live = latestTs - showStartedAt + extrap)
+  pauseServerTs: null,  // server-monotonic ts captured at pause click — used to
+                        // filter position_series entries when paused. Set by
+                        // togglePause; cleared on resume.
+  paused: false,
+  scrubMode: false,     // true once the user has dragged away from the live edge
+  scrubOffsetSec: 0,    // when scrubbing: showClock seconds shown at the right edge
+
+  // Zoom
+  zoom: '2min',
+
+  // Drag state
+  dragStartX: null,
+  dragStartScrubSec: null,
+  wasAtLiveEdge: true,
+
+  // Connection
+  ws: null,
+  wsReconnectTimer: null,
+  connected: false,
+
+  // Session
+  sessionId: '—',
+  sessionStartedAt: null,
+  version: '5.7',
+  thresholds: {},       // populated from /api/thresholds; used as Phase 2 overlay refs
+  config: {},           // current settings (live values)
+
+  // Mock
+  mock: false,
+
+  // Canvas
+  canvas: null,
+  ctx: null,
+  dpr: 1,
+  width: 0,
+  height: 0,
+};
+
+/* -----------------------------------------------------------------
+   3. Telemetry buffers
+   -----------------------------------------------------------------
+   Match the categories produced by server.py's _telemetry deques.
+   Each is an array of {ts, ...} sorted by ts ascending. We append on
+   WS messages and on /api/sessions/current backfill.
+*/
+const buffers = {
+  match_events: [],
+  no_match_events: [],
+  cascade_series: [],
+  position_series: [],
+  audio_series: [],     // Phase 2 — 1Hz RMS energy samples from server
+  rescue_events: [],
+  settings_changes: [],
+  marks: [],            // local-only client-side marks (Phase 1)
+  overlays: [],         // Phase 4 — search-window overlay rects (1Hz, server.py commit 597d66c)
+};
+
+// Phase 4 — search-window overlay tier-change flash state.
+// When the tier transitions between consecutive overlay payloads, we
+// pulse a brief white border around the rectangle so the operator's
+// eye catches the regime change. This is intentionally a one-shot
+// 200ms effect — the steady-state overlay color already encodes tier.
+const overlayState = {
+  lastTier: null,           // 'tier1' | 'tier2' | 'tier3' | null
+  flashUntilEpoch: 0,       // wall-clock epoch seconds at which the pulse ends
+};
+
+/* -----------------------------------------------------------------
+   Phase 2 — script + pace_table refs
+   -----------------------------------------------------------------
+   Loaded once on bootstrap; used by the script ribbon (laying out
+   segments by empirical-time width) and the live-pace overlay
+   (historical reference line). Both fetches are best-effort: missing
+   data falls back to a uniform 7s/seg estimate.
+*/
+const scriptData = {
+  segments: [],          // [{id, fr, en}, ...] from /script.json
+  paceTable: null,       // {0: 0.0, 1: 4.0, ...} from /api/pace-table or pace_table.json
+  paceTotalS: null,      // last entry's elapsed_s — total empirical runtime
+  ready: false,
+};
+
+/* -----------------------------------------------------------------
+   2. URL / mock detection
+   ----------------------------------------------------------------- */
+function getQueryParam(name) {
+  const params = new URLSearchParams(window.location.search);
+  return params.get(name);
+}
+state.mock = getQueryParam('mock') === '1';
+
+/* -----------------------------------------------------------------
+   4. Time-coordinate system
+   -----------------------------------------------------------------
+   t0 = earliest telemetry ts across all buffers (epoch seconds).
+   showClock(epochTs) = epochTs - t0
+   timeToX(epochTs) = LABEL_GUTTER_PX + (showClock(ts) - leftEdgeSec) * pxPerSec
+   The right edge of the canvas always corresponds to either:
+     - LIVE: nowEpoch - t0 - RIGHT_PADDING_PX/pxPerSec back
+     - SCRUB: state.scrubOffsetSec (set when user drags)
+*/
+
+function pxPerSec() {
+  const target = ZOOM_LEVELS[state.zoom].targetSec;
+  const chartW = Math.max(100, state.width - LABEL_GUTTER_PX - RIGHT_PADDING_PX);
+  return chartW / target;
+}
+
+// Update t0 (earliest seen) AND latestTs (most recent seen). Both are in
+// the SERVER's clock domain (typically time.monotonic, NOT epoch). Called
+// on every telemetry event so the clock advances as new data arrives.
+function updateT0(ts) {
+  if (typeof ts !== 'number' || isNaN(ts)) return;
+  if (state.t0 === null || ts < state.t0) state.t0 = ts;
+  if (state.latestTs === null || ts > state.latestTs) {
+    state.latestTs = ts;
+    state.latestTsLocalAt = Date.now() / 1000;  // wall-clock at receipt
+  }
+}
+
+// Returns the CURRENT show-clock second value (NOW). The playhead sits at
+// this position. Joris (2026-05-05 evening): playhead is at the CENTER of
+// the visible window — past on left, future on right, time advances by
+// segments scrolling left through the centered playhead.
+//
+// IMPORTANT: server timestamps come from time.monotonic() which is NOT
+// epoch seconds. We must NEVER mix Date.now()/1000 with state.t0 or
+// state.showStartedAt directly — that's how the 493527:04:53 bug
+// happened. Instead: latestTs is the server's most recent timestamp;
+// we add the wall-clock delta since we received it as a smooth
+// interpolation, then subtract showStartedAt.
+function nowShowSec() {
+  if (state.scrubMode) return state.scrubOffsetSec;
+  // Show hasn't started yet → clock is 0
+  if (state.showStartedAt === null) return 0;
+  if (state.latestTs === null) return 0;
+  if (state.paused && state.nowSec !== null) return state.nowSec;
+  // Smooth extrapolation: server emits at 1Hz; add the wall-clock delta
+  // since the last server tick so the playhead glides at frame rate.
+  const wallDelta = state.latestTsLocalAt
+    ? Math.max(0, (Date.now() / 1000) - state.latestTsLocalAt)
+    : 0;
+  // Origin = SHOW_STARTED ts. Clamp to 0 so pre-show data points
+  // (events captured before SHOW_STARTED fired) display as 0:00.
+  return Math.max(0, (state.latestTs - state.showStartedAt) + wallDelta);
+}
+
+// Visible window width in show-clock seconds.
+function visibleWindowSec() {
+  const usableWidthPx = state.width - LABEL_GUTTER_PX;
+  return usableWidthPx / pxPerSec();
+}
+
+// Centered playhead: NOW is at the canvas center, so the visible window
+// spans [NOW - half, NOW + half]. Past data on the left, future projection
+// on the right, segments scroll left as time advances.
+function leftEdgeShowSec() {
+  return nowShowSec() - visibleWindowSec() * 0.5;
+}
+
+function rightEdgeShowSec() {
+  return nowShowSec() + visibleWindowSec() * 0.5;
+}
+
+// Convert server-ts → x pixel. Origin is showStartedAt when set
+// (so x=0 at show start); falls back to t0 (earliest seen event) so
+// pre-show events render at sensible x positions even before SHOW_STARTED
+// fires. Returns NaN if neither origin is known.
+function clockOrigin() {
+  if (state.showStartedAt !== null) return state.showStartedAt;
+  return state.t0;
+}
+
+function timeToX(epochTs) {
+  const origin = clockOrigin();
+  if (origin === null) return NaN;
+  const showSec = epochTs - origin;
+  return LABEL_GUTTER_PX + (showSec - leftEdgeShowSec()) * pxPerSec();
+}
+
+// Convert x pixel → server-ts (used for hover tooltip).
+function xToTime(xPx) {
+  const origin = clockOrigin();
+  if (origin === null) return null;
+  const showSec = leftEdgeShowSec() + (xPx - LABEL_GUTTER_PX) / pxPerSec();
+  return origin + showSec;
+}
+
+// Format show-clock seconds as HH:MM:SS. Negative values stay negative
+// (axis ticks BEFORE t0 render as -00:00:30 etc., distinguishable from
+// the genuine 00:00:00 start). The hover tooltip will say "before show
+// started" instead of a fake clock value.
+function fmtShowClock(sec) {
+  if (sec === null || isNaN(sec)) sec = 0;
+  const neg = sec < 0;
+  const s = Math.floor(Math.abs(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  return `${neg ? '-' : ''}${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(ss).padStart(2,'0')}`;
+}
+
+/* -----------------------------------------------------------------
+   5. Canvas rendering
+   -----------------------------------------------------------------
+   We use requestAnimationFrame and only redraw when something changed
+   (live tick, new event, drag, zoom). To keep things simple in Phase 1
+   we redraw every frame (60fps target). The drawing scope is bounded
+   to the visible window — Phase 2 row drawers should also clip to
+   the visible time range to keep the budget.
+*/
+
+function resizeCanvas() {
+  const wrap = state.canvas.parentElement;
+  state.dpr = window.devicePixelRatio || 1;
+  state.width = wrap.clientWidth;
+  state.height = wrap.clientHeight;
+  state.canvas.width  = Math.floor(state.width  * state.dpr);
+  state.canvas.height = Math.floor(state.height * state.dpr);
+  state.canvas.style.width  = state.width  + 'px';
+  state.canvas.style.height = state.height + 'px';
+  state.ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+}
+
+// Compute the y-offset for each row based on order. Stretches the row
+// heights to fill state.height. Honours each row's minPx so even on a
+// 600px tall window we don't compress charts to illegible 8px slivers.
+function rowLayout() {
+  const available = Math.max(200, state.height - AXIS_HEIGHT_PX);
+  // First pass: assign each row its minimum.
+  const minTotal = ROWS.reduce((s, r) => s + r.minPx, 0);
+  // Slack height to distribute by flex weights.
+  const slack = Math.max(0, available - minTotal);
+  const flexTotal = ROWS.reduce((s, r) => s + r.flex, 0) || 1;
+  const heights = ROWS.map(r => r.minPx + slack * (r.flex / flexTotal));
+  const rows = [];
+  let y = AXIS_HEIGHT_PX;
+  for (let i = 0; i < ROWS.length; i++) {
+    const h = heights[i];
+    rows.push({ id: ROWS[i].id, label: ROWS[i].label, y, h });
+    y += h;
+  }
+  return {
+    axis: { y: 0, h: AXIS_HEIGHT_PX },
+    rows,
+    totalHeight: y,
+  };
+}
+
+// Pick a tick interval (in seconds) that gives ~5–10 visible labels.
+function pickTickInterval(visSec) {
+  const targetTicks = 6;
+  const raw = visSec / targetTicks;
+  // Snap to a "nice" interval: 1, 5, 10, 15, 30, 60, 120, 300, 600, ...
+  const candidates = [1, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800];
+  for (const c of candidates) if (c >= raw) return c;
+  return 3600;
+}
+
+function drawAxis(ctx) {
+  const { width } = state;
+  const layout = rowLayout();
+  const { y, h } = layout.axis;
+
+  ctx.fillStyle = '#0a0a14';
+  ctx.fillRect(0, y, width, h);
+  ctx.strokeStyle = 'var(--border)';
+  ctx.fillStyle = '#8888a0';
+  ctx.font = '10px "SF Mono", Menlo, Consolas, monospace';
+  ctx.textBaseline = 'middle';
+
+  const visSec = visibleWindowSec();
+  const tickInt = pickTickInterval(visSec);
+  const left = leftEdgeShowSec();
+  const right = rightEdgeShowSec();
+
+  // Snap first tick to the next multiple of tickInt at or above left edge.
+  let tStart = Math.ceil(left / tickInt) * tickInt;
+  if (state.t0 === null) tStart = 0;
+
+  // Vertical bottom border of the axis
+  ctx.strokeStyle = '#2a2a3a';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(LABEL_GUTTER_PX, y + h - 0.5);
+  ctx.lineTo(width, y + h - 0.5);
+  ctx.stroke();
+
+  ctx.fillStyle = '#5a5a78';
+  for (let t = tStart; t <= right; t += tickInt) {
+    const x = LABEL_GUTTER_PX + (t - left) * pxPerSec();
+    if (x < LABEL_GUTTER_PX || x > width) continue;
+    // Tick mark
+    ctx.strokeStyle = '#3a3a4d';
+    ctx.beginPath();
+    ctx.moveTo(x, y + h - 5);
+    ctx.lineTo(x, y + h);
+    ctx.stroke();
+    // Label — skip negative ticks (before show started) so we don't
+    // print a misleading 00:00:00 for every tick before t0. The
+    // playhead's NOW pill draws an opaque background so we don't have
+    // to suppress labels near the right edge any more.
+    if (t < 0) continue;
+    ctx.fillStyle = '#8888a0';
+    ctx.fillText(fmtShowClock(t), x + 3, y + h / 2);
+  }
+
+  // If the visible window extends before t0, draw a soft "PRE-SHOW"
+  // washout so the dev knows that empty area isn't a rendering bug.
+  if (left < 0 && state.t0 !== null) {
+    const xStart = Math.max(LABEL_GUTTER_PX, LABEL_GUTTER_PX + (0 - left) * 0); // gutter
+    const xZero = LABEL_GUTTER_PX + (0 - left) * pxPerSec();
+    if (xZero > LABEL_GUTTER_PX) {
+      ctx.fillStyle = 'rgba(90, 90, 120, 0.15)';
+      ctx.fillRect(LABEL_GUTTER_PX, y, xZero - LABEL_GUTTER_PX, h);
+      ctx.fillStyle = '#5a5a78';
+      ctx.font = '9px "SF Mono", Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('— pre-show —', (LABEL_GUTTER_PX + xZero) / 2, y + h / 2);
+      ctx.textAlign = 'left';
+    }
+  }
+}
+
+function drawRowSlots(ctx) {
+  const { width } = state;
+  const layout = rowLayout();
+
+  for (const row of layout.rows) {
+    // Alternate row backgrounds for readability
+    const isAlt = ROWS.findIndex(r => r.id === row.id) % 2 === 0;
+    ctx.fillStyle = isAlt ? '#101020' : '#0d0d18';
+    ctx.fillRect(0, row.y, width, row.h);
+
+    // Bottom separator
+    ctx.strokeStyle = '#2a2a3a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, row.y + row.h - 0.5);
+    ctx.lineTo(width, row.y + row.h - 0.5);
+    ctx.stroke();
+
+    // Left gutter label
+    ctx.fillStyle = '#5a5a78';
+    ctx.font = '10px "SF Mono", Menlo, Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(row.label.toUpperCase(), 8, row.y + row.h / 2);
+
+    // Subtle vertical guide between gutter and chart area
+    ctx.strokeStyle = '#2a2a3a';
+    ctx.beginPath();
+    ctx.moveTo(LABEL_GUTTER_PX - 0.5, row.y);
+    ctx.lineTo(LABEL_GUTTER_PX - 0.5, row.y + row.h);
+    ctx.stroke();
+
+    // Phase 2 row content is drawn in dispatchRowDrawers() after grid
+    // so axis labels stay readable on top of any chart fills.
+  }
+
+  // Outer top border under axis
+  ctx.strokeStyle = '#2a2a3a';
+  ctx.beginPath();
+  ctx.moveTo(0, AXIS_HEIGHT_PX - 0.5);
+  ctx.lineTo(width, AXIS_HEIGHT_PX - 0.5);
+  ctx.stroke();
+}
+
+// Draw vertical grid lines aligned with axis ticks across all row slots.
+function drawGrid(ctx) {
+  const { width } = state;
+  const layout = rowLayout();
+  const visSec = visibleWindowSec();
+  const tickInt = pickTickInterval(visSec);
+  const left = leftEdgeShowSec();
+  const right = rightEdgeShowSec();
+  const tStart = Math.ceil(left / tickInt) * tickInt;
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for (let t = tStart; t <= right; t += tickInt) {
+    const x = LABEL_GUTTER_PX + (t - left) * pxPerSec();
+    if (x < LABEL_GUTTER_PX || x > width) continue;
+    ctx.beginPath();
+    ctx.moveTo(x, layout.axis.h);
+    ctx.lineTo(x, layout.axis.h + layout.totalHeight - layout.axis.h);
+    ctx.stroke();
+  }
+}
+
+// Playhead = vertical orange line at the right edge (live or scrub frozen).
+function drawPlayhead(ctx) {
+  const layout = rowLayout();
+  const right = rightEdgeShowSec();
+  const x = LABEL_GUTTER_PX + (right - leftEdgeShowSec()) * pxPerSec();
+  // Stroke
+  ctx.strokeStyle = '#e0a87b';
+  ctx.globalAlpha = state.paused ? 0.7 : 1.0;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, 0);
+  ctx.lineTo(x, layout.totalHeight);
+  ctx.stroke();
+  ctx.globalAlpha = 1.0;
+
+  // Top cap label — drawn with an opaque background pill so it
+  // never overlaps an axis tick label that happens to be near it.
+  const tag = state.scrubMode ? 'SCRUB' : (state.paused ? 'PAUSED' : 'NOW');
+  ctx.font = 'bold 9px "SF Mono", Menlo, Consolas, monospace';
+  const tw = ctx.measureText(tag).width + 8;
+  const padY = 3;
+  // The pill sits *to the LEFT* of the playhead so it doesn't extend
+  // past the right canvas edge. If that would put it inside the row
+  // gutter, flip to the right side of the playhead instead.
+  let pillX = x - tw - 2;
+  const pillY = 2;
+  if (pillX < LABEL_GUTTER_PX + 2) pillX = x + 2;
+  ctx.fillStyle = '#0d0d18';
+  ctx.fillRect(pillX, pillY, tw, 12 + padY);
+  ctx.strokeStyle = '#e0a87b';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(pillX + 0.5, pillY + 0.5, tw - 1, 12 + padY - 1);
+  ctx.fillStyle = '#e0a87b';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillText(tag, pillX + tw / 2, pillY + (12 + padY) / 2);
+  ctx.textAlign = 'left';
+}
+
+// Draw client-side marks (Phase 1 fallback if /api/marks doesn't exist yet).
+function drawMarks(ctx) {
+  const layout = rowLayout();
+  for (const m of buffers.marks) {
+    const x = timeToX(m.ts);
+    if (isNaN(x) || x < LABEL_GUTTER_PX || x > state.width) continue;
+    ctx.strokeStyle = '#9a7bd1';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, layout.axis.h);
+    ctx.lineTo(x, layout.axis.h + layout.totalHeight - layout.axis.h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Pin label
+    ctx.fillStyle = '#9a7bd1';
+    ctx.font = '9px "SF Mono", Menlo, Consolas, monospace';
+    ctx.fillText('📍 ' + (m.label || ''), x + 4, layout.axis.h + 10);
+  }
+}
+
+/* =================================================================
+   PHASE 2 — Row drawers
+   =================================================================
+   Each drawRow_* function receives a "row context" (row layout + a
+   sliced "visible window" of its buffer) and draws into the
+   pre-cleared row slot. The dispatcher in dispatchRowDrawers() picks
+   the right function by row.id and supplies a consistent ctx object.
+
+   Performance contract:
+     - Each drawer must clip drawing to LABEL_GUTTER_PX..state.width.
+     - Each drawer slices its buffer to [t0..t1] using binary search
+       (sliceBuffer below) — avoids O(N) per frame on long sessions.
+     - ~50min of mock telemetry ≈ 3000 cascade samples + 3000 audio
+       samples + ~900 match events. Visible window slicing keeps each
+       row at <500 visited points → 60fps with room to spare.
+*/
+
+// Binary-search slice: returns [lo, hi) indices in `arr` whose .ts is
+// inside [t0, t1]. We render one sample to the left and right of the
+// window so lines connect at the edges instead of being cut off.
+function sliceBuffer(arr, t0, t1) {
+  if (!arr.length) return [0, 0];
+  // lower bound: first idx with ts >= t0
+  let lo = 0, hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].ts < t0) lo = mid + 1; else hi = mid;
+  }
+  let start = Math.max(0, lo - 1);
+  // upper bound: first idx with ts > t1
+  lo = 0; hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].ts <= t1) lo = mid + 1; else hi = mid;
+  }
+  let end = Math.min(arr.length, lo + 1);
+  return [start, end];
+}
+
+// Convert show-clock seconds → x px (handy when the source already
+// holds show-clock values like the script ribbon's empirical pace).
+function showSecToX(showSec) {
+  return LABEL_GUTTER_PX + (showSec - leftEdgeShowSec()) * pxPerSec();
+}
+
+// Empirical-time getter: returns the show-clock second at which seg
+// `idx` "should" appear, per pace_table. Falls back to a *position-
+// anchored* uniform pace when pace_table is missing — we anchor the
+// fallback so that the LIVE position sample lines up with show-clock
+// "now", which prevents the script ribbon from drifting offscreen
+// when the actor is at e.g. seg 85 and naive 7s/seg places that at
+// show-clock 595s. Uses ~7s/seg as a coarse cadence away from the
+// anchor.
+const UNIFORM_SEG_S = (75 * 60) / 628; // ≈ 7.16 s/seg
+function empiricalTimeForSeg(idx) {
+  const pt = scriptData.paceTable;
+  if (pt && pt[idx] !== undefined) return pt[idx];
+  // Position-anchored fallback. We pick the position sample at (or
+  // just before) the view-time so the ribbon stays correctly anchored
+  // when the user scrubs back through the timeline. Falls back to the
+  // latest sample at LIVE.
+  const ps = buffers.position_series;
+  if (ps.length && state.t0 !== null) {
+    // View time = NOW (playhead position), not the right edge — with
+    // the centered playhead, the right edge is in the future.
+    const viewEpoch = state.t0 + nowShowSec();
+    let anchor = ps[ps.length - 1];
+    if (state.scrubMode) {
+      // Linear scan from tail — for a 5-min mock there are ~300 samples,
+      // negligible cost; bigger sessions warrant a binary search.
+      for (let i = ps.length - 1; i >= 0; i--) {
+        if (ps[i].ts <= viewEpoch) { anchor = ps[i]; break; }
+      }
+    }
+    if (typeof anchor.pos === 'number') {
+      const anchorShowSec = anchor.ts - state.t0;
+      return anchorShowSec + (idx - anchor.pos) * UNIFORM_SEG_S;
+    }
+  }
+  return idx * UNIFORM_SEG_S;
+}
+
+// Phase 4 — overlay event recording.
+// Server emits an overlay payload at 1Hz alongside cascade/position.
+// We append (capping at ~6000 entries to match the cascade series) and
+// detect tier transitions to schedule a brief border pulse.
+const OVERLAY_BUFFER_CAP = 6000;
+const TIER_FLASH_MS = 200;
+function recordOverlayEvent(ov) {
+  if (!ov || typeof ov.ts !== 'number') return;
+  buffers.overlays.push(ov);
+  if (buffers.overlays.length > OVERLAY_BUFFER_CAP) {
+    // Cheap trim: drop the oldest 256 in one shot to avoid O(N) shifts every frame.
+    buffers.overlays.splice(0, 256);
+  }
+  updateT0(ov.ts);
+  if (overlayState.lastTier !== null && overlayState.lastTier !== ov.tier) {
+    overlayState.flashUntilEpoch = (Date.now() / 1000) + (TIER_FLASH_MS / 1000);
+  }
+  overlayState.lastTier = ov.tier;
+}
+
+// Find the latest overlay event with ts ≤ tEpoch (used both at LIVE
+// edge and when the user scrubs back through the timeline). Linear
+// scan from the tail is fine — overlays are 1Hz and we cap at 6000.
+function latestOverlayAt(tEpoch) {
+  const arr = buffers.overlays;
+  if (!arr.length) return null;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    if (arr[i].ts <= tEpoch) return arr[i];
+  }
+  return null;
+}
+
+// ── Row 1 — Script ribbon ───────────────────────────────────────────
+// The flagship row. Segments laid out by their EMPIRICAL expected time
+// (pace_table). Two riders on the ribbon:
+//   green dot = current matcher position
+//   blue ghost = expected position (where the actor should be)
+// Above the playhead: the segment line the ACTOR should be saying.
+// Below: the segment we're CURRENTLY DISPLAYING.
+function drawRow_scriptRibbon(ctx, row) {
+  const x0 = LABEL_GUTTER_PX;
+  const x1 = state.width;
+  const w = x1 - x0;
+  if (w < 20) return;
+
+  // Reserve top band for "should be saying", middle for ribbon,
+  // bottom for "currently displayed". Drift label sits in its own
+  // pill at top-right (clear of the ribbon and "should" text).
+  const TOP_BAND = 22;
+  const BOT_BAND = 22;
+  const segs = scriptData.segments;
+  if (!segs.length) {
+    ctx.fillStyle = '#3a3a4d';
+    ctx.font = 'italic 11px "Times New Roman", serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('script not loaded — /script.json unavailable',
+                 (x0 + x1) / 2, row.y + row.h / 2);
+    ctx.textAlign = 'left';
+    return;
+  }
+
+  // Ribbon centerline sits between the two text bands.
+  const ribbonY = row.y + TOP_BAND + (row.h - TOP_BAND - BOT_BAND) / 2;
+  const ribbonH = 14;
+
+  ctx.save();
+  // Clip to the chart area so segment-text bleed doesn't escape into
+  // the gutter (the gutter has its own labels).
+  ctx.beginPath();
+  ctx.rect(x0, row.y, w, row.h);
+  ctx.clip();
+
+  // Pace-mapping plan: the ribbon's x-axis is show-clock seconds (same
+  // as every other row). For each segment s, its empirical-time slot
+  // covers [empiricalTimeForSeg(s), empiricalTimeForSeg(s+1)] mapped
+  // to x via showSecToX. Only render segments whose slot overlaps the
+  // visible window — bounded loop.
+  const tL = leftEdgeShowSec();
+  const tR = rightEdgeShowSec();
+
+  // Background ribbon band
+  ctx.fillStyle = '#161624';
+  ctx.fillRect(x0, ribbonY - ribbonH / 2, w, ribbonH);
+
+  // Find first/last visible segment (linear scan is fine — 628 segs)
+  let firstSeg = 0, lastSeg = segs.length;
+  for (let i = 0; i < segs.length; i++) {
+    if (empiricalTimeForSeg(i + 1) >= tL) { firstSeg = i; break; }
+  }
+  for (let i = firstSeg; i < segs.length; i++) {
+    if (empiricalTimeForSeg(i) > tR) { lastSeg = i; break; }
+  }
+
+  // Tier 1 segments — every segment is tier-1-eligible by default; we
+  // mark them as small notches on the ribbon so the operator can see
+  // density. (No per-segment tier metadata in script.json; treat all
+  // as tier 1 for now.)
+  ctx.strokeStyle = '#2a2a3a';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = firstSeg; i < lastSeg; i++) {
+    const sx = showSecToX(empiricalTimeForSeg(i));
+    if (sx < x0 - 1 || sx > x1 + 1) continue;
+    ctx.moveTo(sx, ribbonY - ribbonH / 2);
+    ctx.lineTo(sx, ribbonY + ribbonH / 2);
+  }
+  ctx.stroke();
+
+  // Phase 4 — search-window overlay rectangle.
+  // Shows the matcher's current candidate seg-idx range (lower..upper)
+  // colored by tier. Drawn BEFORE the position dots so the green/blue
+  // markers sit on top of the wash. We compute view-time via
+  // nowShowSec() (the playhead) so live, scrubbed, and paused modes all
+  // "do the right thing" — at LIVE we show the freshest overlay; when
+  // scrubbed we show the overlay snapshot at that point in time.
+  // Overlay spans top-band, ribbon, and bottom-band so it's
+  // unmistakable.
+  const overlayViewEpoch = (state.t0 || 0) + nowShowSec();
+  const ov = latestOverlayAt(overlayViewEpoch);
+  // Hide overlay entirely when matcher is healthy (Tier 1 + zero misses).
+  if (ov && segs.length && !(ov.tier === 'tier1' && (ov.no_match_count || 0) === 0)) {
+    const lo = Math.max(0, Math.min(segs.length - 1, ov.lower));
+    const hi = Math.max(0, Math.min(segs.length - 1, ov.upper));
+    // Map seg-idx range to x via empirical pace. Use the LEFT edge of
+    // seg `lo` and the RIGHT edge of seg `hi` so the rectangle covers
+    // the matcher's full candidate band, not just the segment starts.
+    const xL = showSecToX(empiricalTimeForSeg(lo));
+    const xR = showSecToX(empiricalTimeForSeg(hi + 1));
+    const rectX = Math.min(xL, xR);
+    const rectW = Math.max(2, Math.abs(xR - xL));
+    const rectY = row.y + 2;
+    const rectH = row.h - 4;
+
+    // Color + opacity per tier.
+    let fill, stroke;
+    if (ov.tier === 'tier3') {
+      fill = 'rgba(224, 168, 123, 0.20)';
+      stroke = 'rgba(224, 168, 123, 0.55)';
+    } else if (ov.tier === 'tier2') {
+      fill = 'rgba(223, 212, 123, 0.15)';
+      stroke = 'rgba(223, 212, 123, 0.45)';
+    } else {
+      // Tier 1 with non-zero misses — barely visible cue that
+      // something's brewing without distracting the eye.
+      fill = 'rgba(223, 212, 123, 0.05)';
+      stroke = 'rgba(223, 212, 123, 0.20)';
+    }
+    ctx.fillStyle = fill;
+    ctx.fillRect(rectX, rectY, rectW, rectH);
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = stroke;
+    ctx.strokeRect(rectX + 0.5, rectY + 0.5, rectW - 1, rectH - 1);
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Anchor link — when the search has been recentered on the
+    // EXPECTED segment (Tier 3 escalation), draw a dotted line from
+    // the rectangle's center to the blue expected-cursor position so
+    // the operator can see "we abandoned current_pos and snapped to
+    // where the actor SHOULD be."
+    if (ov.anchor === 'expected_seg' && typeof ov.expected_seg === 'number'
+        && ov.expected_seg >= 0 && ov.expected_seg < segs.length) {
+      const xExp = showSecToX(empiricalTimeForSeg(ov.expected_seg));
+      const cx = rectX + rectW / 2;
+      const cy = rectY + rectH / 2;
+      ctx.save();
+      ctx.setLineDash([2, 3]);
+      ctx.strokeStyle = 'rgba(123, 200, 224, 0.7)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(xExp, cy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Tier-change flash — brief white border pulse for ~200ms so the
+    // operator catches Tier 1→2 and Tier 2→3 jumps. Decays linearly.
+    const nowEpoch = Date.now() / 1000;
+    if (overlayState.flashUntilEpoch > nowEpoch) {
+      const remaining = overlayState.flashUntilEpoch - nowEpoch;
+      const alpha = Math.min(0.85, remaining / (TIER_FLASH_MS / 1000));
+      ctx.save();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255, 255, 255, ' + alpha.toFixed(3) + ')';
+      ctx.strokeRect(rectX + 0.5, rectY + 0.5, rectW - 1, rectH - 1);
+      ctx.restore();
+    }
+  }
+
+  // Position telemetry — pick the sample at view-time so the dots
+  // rewind correctly when the user scrubs. At LIVE we get the freshest
+  // sample; in SCRUB mode we get the one nearest the playhead.
+  const ps = buffers.position_series;
+  let last = ps.length ? ps[ps.length - 1] : null;
+  if (last && state.scrubMode) {
+    const viewEpoch = (state.t0 || 0) + nowShowSec();
+    for (let i = ps.length - 1; i >= 0; i--) {
+      if (ps[i].ts <= viewEpoch) { last = ps[i]; break; }
+    }
+  }
+  const currentPos = last ? last.pos : null;
+  const expectedPos = last && last.expected !== null && last.expected !== undefined ? last.expected : null;
+
+  // Empirical x for current pos and expected pos. Place the dots
+  // ON the empirical timeline (so the *spread* between them visualises
+  // drift in time, not just segment count).
+  if (currentPos !== null && currentPos >= 0 && currentPos < segs.length) {
+    const xCur = showSecToX(empiricalTimeForSeg(currentPos));
+    const drift = expectedPos !== null ? Math.abs(expectedPos - currentPos) : 0;
+    // Flash red if drift > EMERGENCY_RANGE_HALFWIDTH (default 30)
+    const dangerThresh = state.thresholds.EMERGENCY_RANGE_HALFWIDTH || 30;
+    ctx.fillStyle = drift > dangerThresh ? '#e07b7b' : '#7ed47e';
+    ctx.beginPath();
+    ctx.arc(xCur, ribbonY, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0d0d18';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  if (expectedPos !== null && expectedPos >= 0 && expectedPos < segs.length) {
+    const xExp = showSecToX(empiricalTimeForSeg(expectedPos));
+    ctx.fillStyle = 'rgba(123, 200, 224, 0.85)';
+    ctx.beginPath();
+    ctx.arc(xExp, ribbonY, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#7bc8e0';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  // Drift pill — top-right of row, drawn FIRST so the "should" text
+  // can know to clip before it. Renders as a colored capsule with
+  // a faint background so it stays legible even over busy content.
+  let driftPillW = 0;
+  if (currentPos !== null && expectedPos !== null) {
+    const driftSegs = expectedPos - currentPos;
+    const tCur = empiricalTimeForSeg(currentPos);
+    const tExp = empiricalTimeForSeg(expectedPos);
+    const driftMin = (tExp - tCur) / 60;
+    const sign = driftSegs > 0 ? '+' : '';
+    const ahead = driftSegs > 0 ? 'ahead' : driftSegs < 0 ? 'behind' : 'on cue';
+    const dangerThresh = state.thresholds.EMERGENCY_RANGE_HALFWIDTH || 30;
+    const isDanger = Math.abs(driftSegs) > dangerThresh;
+    const text = `${sign}${driftSegs} seg / ${driftMin >= 0 ? '+' : ''}${driftMin.toFixed(1)}min ${ahead}`;
+    ctx.font = 'bold 11px "SF Mono", Menlo, Consolas, monospace';
+    const tw = ctx.measureText(text).width;
+    const pillW = tw + 14;
+    const pillH = 16;
+    const pillX = x1 - pillW - 6;
+    const pillY = row.y + 4;
+    ctx.fillStyle = isDanger ? 'rgba(224, 123, 123, 0.18)' : 'rgba(154, 123, 209, 0.16)';
+    ctx.strokeStyle = isDanger ? '#e07b7b' : '#9a7bd1';
+    ctx.lineWidth = 1;
+    roundRect(ctx, pillX, pillY, pillW, pillH, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = isDanger ? '#e07b7b' : '#cfb6f0';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, pillX + 7, pillY + pillH / 2);
+    driftPillW = pillW + 12; // reserved width on right for "should" line
+  }
+
+  // Above the ribbon: "should be saying" — expected segment EN, blue
+  if (expectedPos !== null && expectedPos >= 0 && expectedPos < segs.length) {
+    const seg = segs[expectedPos];
+    if (seg) {
+      ctx.fillStyle = '#7bc8e0';
+      ctx.font = '12px "Times New Roman", serif';
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      const maxTxtW = w - driftPillW - 12;
+      const txt = ellipsize(ctx, `▲ should [${expectedPos}] ${seg.en || ''}`, maxTxtW);
+      ctx.fillText(txt, x0 + 6, row.y + 4);
+    }
+  }
+  // Below the ribbon: "currently displayed" — current pos EN, green
+  if (currentPos !== null && currentPos >= 0 && currentPos < segs.length) {
+    const seg = segs[currentPos];
+    if (seg) {
+      ctx.fillStyle = '#7ed47e';
+      ctx.font = '12px "Times New Roman", serif';
+      ctx.textBaseline = 'bottom';
+      ctx.textAlign = 'left';
+      const txt = ellipsize(ctx, `▼ current [${currentPos}] ${seg.en || ''}`, w - 12);
+      ctx.fillText(txt, x0 + 6, row.y + row.h - 4);
+    }
+  }
+}
+
+// Helpers used by drawers.
+function roundRect(ctx, x, y, w, h, r) {
+  if (w < 2 * r) r = w / 2;
+  if (h < 2 * r) r = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function ellipsize(ctx, text, maxW) {
+  if (maxW <= 0) return '';
+  if (ctx.measureText(text).width <= maxW) return text;
+  // Binary search for fit
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(text.slice(0, mid) + '…').width <= maxW) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo) + '…';
+}
+
+// ── Row 2 — Cascade depth ───────────────────────────────────────────
+// Area chart of no_match_count over time. Visual zones:
+//   [0..tier2_min_streak]:        dim grey  (normal Tier 1 operation)
+//   [tier2_min_streak..EMERGENCY]: yellow tint (Tier 2 active)
+//   [EMERGENCY..]:                  orange/red (rescue armed)
+// Threshold lines for tier2_min_streak (dashed yellow) and
+// EMERGENCY_THRESHOLD (dashed orange). Rescue events overlaid as
+// green dots (fired) or red ✕ (failed) at the row baseline.
+//
+// Y-scale: piecewise linear with a kink at 30 — keeps the operationally
+// important 0-25 band readable while still showing emergency peaks.
+function drawRow_cascade(ctx, row) {
+  const x0 = LABEL_GUTTER_PX;
+  const x1 = state.width;
+  const w = x1 - x0;
+  if (w < 20) return;
+
+  const tL = leftEdgeShowSec();
+  const tR = rightEdgeShowSec();
+  const tsL = state.t0 + tL;
+  const tsR = state.t0 + tR;
+
+  const tier2Min = state.thresholds.tier2_min_no_match_streak || 3;
+  const emergency = state.thresholds.EMERGENCY_THRESHOLD || 25;
+
+  // Y mapping: 0 at row bottom, peak at row top. We want:
+  //   * the [0, tier2Min] band to fill the lower ~40% (most common state)
+  //   * the [tier2Min, emergency] band to fill the next ~40%
+  //   * the [emergency, 2*emergency] band to fill the top ~20%
+  // This makes a tier-2 or emergency event visually unmistakable instead
+  // of a 1-px nudge near the baseline.
+  const yBot = row.y + row.h - 4;
+  const yTop = row.y + 4;
+  const inner = yBot - yTop;
+  const yTier2Frac = 0.40;
+  const yEmFrac    = 0.80;
+  const peak       = Math.max(emergency * 2, 50);
+  function yForStreak(s) {
+    s = Math.max(0, s);
+    if (s <= tier2Min) {
+      return yBot - inner * yTier2Frac * (s / Math.max(1, tier2Min));
+    }
+    if (s <= emergency) {
+      const f = (s - tier2Min) / Math.max(1, (emergency - tier2Min));
+      return yBot - inner * (yTier2Frac + (yEmFrac - yTier2Frac) * f);
+    }
+    const f = Math.min(1, (s - emergency) / Math.max(1, (peak - emergency)));
+    return yBot - inner * (yEmFrac + (1 - yEmFrac) * f);
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, row.y, w, row.h);
+  ctx.clip();
+
+  // Threshold zones — wash the row background based on the live
+  // y-thresholds before drawing the data.
+  const yT2 = yForStreak(tier2Min);
+  const yEM = yForStreak(emergency);
+  // Tier 2 zone (yellow tint between tier2Min and emergency)
+  ctx.fillStyle = 'rgba(223, 212, 123, 0.06)';
+  ctx.fillRect(x0, yEM, w, yT2 - yEM);
+  // Emergency zone (orange tint above emergency)
+  ctx.fillStyle = 'rgba(224, 168, 123, 0.08)';
+  ctx.fillRect(x0, row.y, w, yEM - row.y);
+
+  // Threshold lines
+  ctx.setLineDash([4, 3]);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#dfd47b';
+  ctx.beginPath(); ctx.moveTo(x0, yT2); ctx.lineTo(x1, yT2); ctx.stroke();
+  ctx.strokeStyle = '#e0a87b';
+  ctx.beginPath(); ctx.moveTo(x0, yEM); ctx.lineTo(x1, yEM); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Cascade area
+  const arr = buffers.cascade_series;
+  const [si, ei] = sliceBuffer(arr, tsL, tsR);
+  if (ei > si) {
+    ctx.beginPath();
+    ctx.moveTo(showSecToX(arr[si].ts - state.t0), yBot);
+    for (let i = si; i < ei; i++) {
+      const e = arr[i];
+      ctx.lineTo(showSecToX(e.ts - state.t0), yForStreak(e.streak));
+    }
+    ctx.lineTo(showSecToX(arr[ei - 1].ts - state.t0), yBot);
+    ctx.closePath();
+    // Fill — colour based on the LATEST visible streak so the operator
+    // gets a quick "where are we now" cue
+    const latestStreak = arr[ei - 1].streak;
+    let fill = 'rgba(120, 120, 140, 0.35)';
+    if (latestStreak >= emergency) fill = 'rgba(224, 168, 123, 0.45)';
+    else if (latestStreak >= tier2Min) fill = 'rgba(223, 212, 123, 0.30)';
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    // Stroke on top
+    ctx.beginPath();
+    for (let i = si; i < ei; i++) {
+      const e = arr[i];
+      const xx = showSecToX(e.ts - state.t0);
+      const yy = yForStreak(e.streak);
+      if (i === si) ctx.moveTo(xx, yy);
+      else ctx.lineTo(xx, yy);
+    }
+    ctx.strokeStyle = latestStreak >= emergency ? '#e0a87b'
+                    : latestStreak >= tier2Min ? '#dfd47b'
+                    : '#5a5a78';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  // Rescue events — diamond marks at the row baseline
+  const rescues = buffers.rescue_events;
+  for (let i = 0; i < rescues.length; i++) {
+    const e = rescues[i];
+    if (e.ts < tsL || e.ts > tsR) continue;
+    const xx = showSecToX(e.ts - state.t0);
+    const yy = yBot - 2;
+    if (e.fired) {
+      ctx.fillStyle = '#7ed47e';
+      ctx.beginPath();
+      ctx.arc(xx, yy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0d0d18';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#e07b7b';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(xx - 3, yy - 3);
+      ctx.lineTo(xx + 3, yy + 3);
+      ctx.moveTo(xx + 3, yy - 3);
+      ctx.lineTo(xx - 3, yy + 3);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+
+  // Y-axis tick labels (3, 25 — the threshold values, rendered in gutter)
+  ctx.font = '9px "SF Mono", Menlo, Consolas, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#dfd47b';
+  ctx.fillText(`T2:${tier2Min}`, x0 - 4, yT2);
+  ctx.fillStyle = '#e0a87b';
+  ctx.fillText(`EM:${emergency}`, x0 - 4, yEM);
+  // Live "current streak" indicator at right edge so the developer
+  // can see the latest cascade depth without squinting at the area chart.
+  // Drawn inside the row so the dot doesn't get cut off at the canvas
+  // edge; text right-aligned just left of the dot.
+  if (buffers.cascade_series.length) {
+    const latest = buffers.cascade_series[buffers.cascade_series.length - 1];
+    const yL = yForStreak(latest.streak);
+    const color = latest.streak >= emergency ? '#e0a87b'
+                : latest.streak >= tier2Min ? '#dfd47b'
+                : '#7ed47e';
+    const dotX = x1 - 14;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(dotX, yL, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0d0d18';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.font = 'bold 10px "SF Mono", Menlo, Consolas, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = color;
+    ctx.fillText('cur ' + String(latest.streak), dotX - 5, yL);
+  }
+  ctx.textAlign = 'left';
+}
+
+// ── Row 3 — Match confidence ────────────────────────────────────────
+// Scatter: one dot per match_event. x = ts, y = conf. Dot color by tier
+// (green Tier 1 / violet Tier 2 / red Emergency-via-B3). Dot radius
+// scales with skip_count to highlight "big leap" matches. NO_MATCH
+// events render as faint grey × at y=0.05 baseline (capped density).
+function drawRow_confidence(ctx, row) {
+  const x0 = LABEL_GUTTER_PX;
+  const x1 = state.width;
+  if (x1 - x0 < 20) return;
+
+  const tL = leftEdgeShowSec();
+  const tR = rightEdgeShowSec();
+  const tsL = state.t0 + tL;
+  const tsR = state.t0 + tR;
+
+  const yBot = row.y + row.h - 4;
+  const yTop = row.y + 4;
+  function yForConf(c) { return yBot - Math.max(0, Math.min(1, c)) * (yBot - yTop); }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, row.y, x1 - x0, row.h);
+  ctx.clip();
+
+  // Threshold lines (drawn first so dots float on top)
+  const matchT  = state.thresholds.match_threshold ?? 0.5;
+  const tier2T  = state.thresholds.tier2_threshold ?? 0.72;
+  const emergT  = state.thresholds.EMERGENCY_MATCH_THRESHOLD ?? 0.55;
+  ctx.setLineDash([3, 3]);
+  ctx.lineWidth = 1;
+  const drawHLine = (y, color) => {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x1, y);
+    ctx.stroke();
+  };
+  drawHLine(yForConf(matchT), '#7ed47e');
+  drawHLine(yForConf(tier2T), '#9a7bd1');
+  drawHLine(yForConf(emergT), '#e07b7b');
+  ctx.setLineDash([]);
+
+  // NO_MATCH baseline strip
+  const noMatch = buffers.no_match_events;
+  const [nsi, nei] = sliceBuffer(noMatch, tsL, tsR);
+  const noMatchVisible = nei - nsi;
+  // Cap density: if >100 in window, lower opacity
+  const noMatchAlpha = noMatchVisible > 100 ? 0.18 : 0.45;
+  ctx.fillStyle = `rgba(136, 136, 160, ${noMatchAlpha})`;
+  ctx.strokeStyle = `rgba(136, 136, 160, ${noMatchAlpha})`;
+  ctx.lineWidth = 1;
+  for (let i = nsi; i < nei; i++) {
+    const e = noMatch[i];
+    const xx = showSecToX(e.ts - state.t0);
+    const yy = yForConf(0.05);
+    ctx.beginPath();
+    ctx.moveTo(xx - 1.5, yy - 1.5);
+    ctx.lineTo(xx + 1.5, yy + 1.5);
+    ctx.moveTo(xx + 1.5, yy - 1.5);
+    ctx.lineTo(xx - 1.5, yy + 1.5);
+    ctx.stroke();
+  }
+
+  // Match dots
+  const m = buffers.match_events;
+  const [mi, me] = sliceBuffer(m, tsL, tsR);
+  for (let i = mi; i < me; i++) {
+    const e = m[i];
+    if (e.ts < tsL || e.ts > tsR) continue;
+    const xx = showSecToX(e.ts - state.t0);
+    const yy = yForConf(e.conf);
+    let color = '#7ed47e';
+    if (e.mode === 'B2') color = '#9a7bd1';
+    else if (e.mode === 'B3' || e.mode === 'A') color = '#e07b7b';
+    const skip = Math.max(0, Number(e.skip || 0));
+    const r = 2.2 + Math.min(skip, 6) * 0.5; // 2.2..5.2 px
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.arc(xx, yy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1.0;
+
+  ctx.restore();
+
+  // Threshold value labels in the gutter — when two thresholds are
+  // numerically close (e.g. T1=0.50, EM=0.55) the labels would overlap.
+  // We sort by y, then nudge labels apart so each is at least 11px below
+  // the previous. This keeps the gutter readable at every conf row.
+  const lblFont = '9px "SF Mono", Menlo, Consolas, monospace';
+  ctx.font = lblFont;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const lbls = [
+    { y: yForConf(matchT), color: '#7ed47e', text: `T1 ${matchT.toFixed(2)}` },
+    { y: yForConf(emergT), color: '#e07b7b', text: `EM ${emergT.toFixed(2)}` },
+    { y: yForConf(tier2T), color: '#9a7bd1', text: `T2 ${tier2T.toFixed(2)}` },
+  ].sort((a, b) => a.y - b.y);
+  const minGap = 11;
+  for (let i = 1; i < lbls.length; i++) {
+    if (lbls[i].y - lbls[i-1].y < minGap) {
+      lbls[i].y = lbls[i-1].y + minGap;
+    }
+  }
+  for (const L of lbls) {
+    ctx.fillStyle = L.color;
+    ctx.fillText(L.text, x0 - 4, L.y);
+  }
+  // Right-edge live count of recent matches by tier
+  const tierCounts = { B: 0, B2: 0, A: 0, B3: 0 };
+  for (let i = mi; i < me; i++) {
+    const t = m[i].mode;
+    if (tierCounts[t] !== undefined) tierCounts[t]++;
+  }
+  const summary = `T1:${tierCounts.B}  T2:${tierCounts.B2}  EM:${tierCounts.A + tierCounts.B3}`;
+  ctx.fillStyle = '#8888a0';
+  ctx.font = '10px "SF Mono", Menlo, Consolas, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'top';
+  ctx.fillText(summary, x1 - 6, row.y + 4);
+  ctx.textAlign = 'left';
+}
+
+// ── Row 4 — Live pace ───────────────────────────────────────────────
+// Two lines: live pace (segs/sec, derived from position_series via
+// 30s rolling window) and empirical pace (dotted, from pace_table).
+// Above empirical = actor running fast; below = running slow.
+function drawRow_pace(ctx, row) {
+  const x0 = LABEL_GUTTER_PX;
+  const x1 = state.width;
+  if (x1 - x0 < 20) return;
+
+  const tL = leftEdgeShowSec();
+  const tR = rightEdgeShowSec();
+  const tsL = state.t0 + tL;
+  const tsR = state.t0 + tR;
+
+  const Y_MAX = 0.3; // segs/sec — generous theatrical ceiling
+  const yBot = row.y + row.h - 3;
+  const yTop = row.y + 3;
+  const yForPace = (p) => yBot - Math.max(0, Math.min(Y_MAX, p)) * (yBot - yTop) / Y_MAX;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, row.y, x1 - x0, row.h);
+  ctx.clip();
+
+  // Empirical pace (dotted) — between segs N and N+1, pace = 1 / Δt.
+  // We render a step-function over the visible window using show-clock
+  // seconds as the x axis.
+  if (scriptData.paceTable) {
+    const segs = Object.keys(scriptData.paceTable).map(Number).sort((a, b) => a - b);
+    ctx.setLineDash([2, 3]);
+    ctx.strokeStyle = 'rgba(154, 123, 209, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const t1 = scriptData.paceTable[segs[i]];
+      const t2 = scriptData.paceTable[segs[i + 1]];
+      if (t2 < tL || t1 > tR) continue;
+      const dt = t2 - t1;
+      const pace = dt > 0 ? 1 / dt : 0;
+      const xa = showSecToX(t1);
+      const xb = showSecToX(t2);
+      const yy = yForPace(pace);
+      if (!started) { ctx.moveTo(xa, yy); started = true; }
+      else ctx.lineTo(xa, yy);
+      ctx.lineTo(xb, yy);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Live pace (solid) — for each position sample, look back 30s in the
+  // buffer and compute (Δpos / Δt). Smooth via simple decay for a
+  // cleaner line.
+  const ps = buffers.position_series;
+  const [pi, pe] = sliceBuffer(ps, tsL - 30, tsR);
+  if (pe > pi + 1) {
+    ctx.strokeStyle = '#7ed47e';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    let drawn = 0;
+    for (let i = pi; i < pe; i++) {
+      const e = ps[i];
+      // Find earliest sample within 30s window
+      let j = i;
+      while (j > 0 && e.ts - ps[j].ts < 30) j--;
+      if (j === i) continue; // no window yet
+      const dt = e.ts - ps[j].ts;
+      const dp = e.pos - ps[j].pos;
+      if (dt <= 0) continue;
+      const pace = dp / dt;
+      const xx = showSecToX(e.ts - state.t0);
+      const yy = yForPace(pace);
+      if (xx < x0 - 5) continue;
+      if (drawn === 0) ctx.moveTo(xx, yy);
+      else ctx.lineTo(xx, yy);
+      drawn++;
+    }
+    if (drawn > 0) ctx.stroke();
+  }
+
+  ctx.restore();
+
+  // Y-axis hint in gutter: show '0.15' (mid) and Y_MAX
+  ctx.fillStyle = '#5a5a78';
+  ctx.font = '9px "SF Mono", Menlo, Consolas, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('0.15', x0 - 4, yForPace(0.15));
+  ctx.textAlign = 'left';
+}
+
+// ── Row 5 — Audio energy ─────────────────────────────────────────────
+// Bar histogram of RMS audio energy. Bars above energy_threshold are
+// green (speech detected); below are grey (silence / noise floor).
+// Threshold line dashed cyan.
+function drawRow_audio(ctx, row) {
+  const x0 = LABEL_GUTTER_PX;
+  const x1 = state.width;
+  if (x1 - x0 < 20) return;
+
+  const tL = leftEdgeShowSec();
+  const tR = rightEdgeShowSec();
+  const tsL = state.t0 + tL;
+  const tsR = state.t0 + tR;
+
+  // Energy ceiling — per spec: 0..0.05 typical. Auto-expand if needed.
+  const Y_MAX = 0.05;
+  const yBot = row.y + row.h - 3;
+  const yTop = row.y + 3;
+  const yForE = (e) => yBot - Math.max(0, Math.min(Y_MAX, e)) * (yBot - yTop) / Y_MAX;
+
+  const energyT = state.thresholds.energy_threshold ?? 0.003;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, row.y, x1 - x0, row.h);
+  ctx.clip();
+
+  const arr = buffers.audio_series;
+  const [si, ei] = sliceBuffer(arr, tsL, tsR);
+  if (ei > si) {
+    // Bar width: at high zoom (30s) bars get spaced far apart — fill
+    // the gap so the row reads as a continuous heartbeat instead of
+    // dotted columns. At low zoom (10min) clamp to 1px to avoid bleed.
+    const bw = Math.max(1, Math.min(pxPerSec() * 0.92, 18));
+    for (let i = si; i < ei; i++) {
+      const e = arr[i];
+      const xx = showSecToX(e.ts - state.t0);
+      const yy = yForE(e.energy);
+      ctx.fillStyle = e.energy >= energyT ? 'rgba(126, 212, 126, 0.85)' : 'rgba(90, 90, 120, 0.55)';
+      ctx.fillRect(xx - bw / 2, yy, bw, yBot - yy);
+    }
+  }
+
+  // Threshold line
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = '#7bd0d4';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const yTh = yForE(energyT);
+  ctx.moveTo(x0, yTh);
+  ctx.lineTo(x1, yTh);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.restore();
+
+  // Threshold value in gutter
+  ctx.fillStyle = '#7bd0d4';
+  ctx.font = '9px "SF Mono", Menlo, Consolas, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(energyT.toFixed(3), x0 - 4, yTh);
+  ctx.textAlign = 'left';
+}
+
+// ── Row 6 — Settings strip ──────────────────────────────────────────
+// One thin sparkline per tunable setting. Each line shows the value
+// over time as a step function. Right-edge text shows current value.
+const SPARKLINE_KEYS = [
+  { key: 'match_threshold',    range: [0, 1] },
+  { key: 'tier2_threshold',    range: [0, 1] },
+  { key: 'tier2_max_skip',     range: [0, 12] },
+  { key: 'match_window_forward', range: [0, 30] },
+  { key: 'energy_threshold',   range: [0, 0.02] },
+  { key: 'min_speech_s',       range: [0, 1] },
+];
+
+function drawRow_settings(ctx, row) {
+  const x0 = LABEL_GUTTER_PX;
+  const x1 = state.width;
+  const w = x1 - x0;
+  if (w < 20) return;
+
+  const tL = leftEdgeShowSec();
+  const tR = rightEdgeShowSec();
+  const tsL = state.t0 + tL;
+  const tsR = state.t0 + tR;
+
+  // Discover keys actually present in settings_changes (so we never
+  // hide a setting the operator IS adjusting, and so unused defaults
+  // don't take screen real-estate). Merge with the priority list.
+  const seen = new Set(SPARKLINE_KEYS.map(s => s.key));
+  for (const c of buffers.settings_changes) seen.add(c.key);
+  const keys = [...SPARKLINE_KEYS];
+  for (const k of seen) {
+    if (!keys.find(s => s.key === k)) keys.push({ key: k, range: [0, 1] });
+  }
+
+  // Reserve a fixed left strip inside the chart area for the per-key
+  // label so labels never overlap the sparkline trace itself. Right
+  // strip holds the current value.
+  const labelW = 145;
+  const valueW = 60;
+  const sparkX0 = x0 + labelW;
+  const sparkX1 = x1 - valueW - 4;
+  const sparkW = Math.max(20, sparkX1 - sparkX0);
+
+  const lineH = Math.max(11, Math.floor((row.h - 2) / keys.length));
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, row.y, w, row.h);
+  ctx.clip();
+
+  // Background tint behind label strip so labels don't read as part of
+  // the chart background.
+  ctx.fillStyle = '#11111c';
+  ctx.fillRect(x0, row.y, labelW, row.h);
+  // Dim background behind value strip
+  ctx.fillStyle = '#11111c';
+  ctx.fillRect(sparkX1, row.y, x1 - sparkX1, row.h);
+
+  let y = row.y + 1;
+  for (const meta of keys) {
+    const k = meta.key;
+    const [vMin, vMax] = meta.range;
+    const cy = y + lineH / 2;
+
+    // Per-key label, full key name, monospace, left-aligned in label strip
+    ctx.fillStyle = '#a0a0c0';
+    ctx.font = `${Math.min(11, lineH - 3)}px "SF Mono", Menlo, Consolas, monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(k, x0 + 6, cy);
+
+    // Build a per-key step-function from settings_changes, plus initial
+    // value from state.config / state.thresholds.
+    let cur = state.config[k];
+    if (cur === undefined) cur = state.thresholds[k];
+    if (cur === undefined) cur = 0;
+    const pts = []; // [{ts, v}]
+    pts.push({ ts: tsL - 1, v: cur });
+    for (const c of buffers.settings_changes) {
+      if (c.key !== k) continue;
+      // Replay 'old' as the value before c.ts (better than leaving cur)
+      if (c.old !== undefined && pts.length === 1) {
+        pts[0] = { ts: tsL - 1, v: Number(c.old) };
+      }
+      pts.push({ ts: c.ts, v: Number(c.new) });
+    }
+    // Find the live value (last change overall, even if outside window)
+    let liveVal = pts.length ? pts[pts.length - 1].v : cur;
+
+    // Plot: x in [sparkX0, sparkX1], y mapped to [vMin, vMax]
+    const padY = 3;
+    const yPlot = (v) => {
+      const t = (Math.max(vMin, Math.min(vMax, v)) - vMin) / (vMax - vMin || 1);
+      return cy + lineH / 2 - padY - t * (lineH - 2 * padY);
+    };
+    const xPlot = (ts) => {
+      const sShow = ts - state.t0;
+      if (sShow < tL) return sparkX0;
+      if (sShow > tR) return sparkX1;
+      return sparkX0 + (sShow - tL) / (tR - tL || 1) * sparkW;
+    };
+
+    // Step line
+    ctx.strokeStyle = '#b59ddc';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    let prev = null;
+    for (const p of pts) {
+      const xx = xPlot(p.ts);
+      const yy = yPlot(p.v);
+      if (prev === null) ctx.moveTo(sparkX0, yy);
+      else { ctx.lineTo(xx, prev.y); ctx.lineTo(xx, yy); }
+      prev = { x: xx, y: yy };
+    }
+    if (prev !== null) ctx.lineTo(sparkX1, prev.y);
+    ctx.stroke();
+
+    // Highlight changes in-window with a small dot
+    ctx.fillStyle = '#cfb6f0';
+    for (const c of buffers.settings_changes) {
+      if (c.key !== k) continue;
+      if (c.ts < tsL || c.ts > tsR) continue;
+      const xx = xPlot(c.ts);
+      const yy = yPlot(Number(c.new));
+      ctx.beginPath();
+      ctx.arc(xx, yy, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Right-edge value
+    ctx.fillStyle = '#e8e8f8';
+    ctx.font = 'bold 11px "SF Mono", Menlo, Consolas, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    const fmt = (vMax <= 1 ? liveVal.toFixed(3) : liveVal.toFixed(0));
+    ctx.fillText(fmt, x1 - 6, cy);
+
+    // Subtle separator line between sparklines
+    ctx.strokeStyle = '#1a1a28';
+    ctx.beginPath();
+    ctx.moveTo(x0, y + lineH - 0.5);
+    ctx.lineTo(x1, y + lineH - 0.5);
+    ctx.stroke();
+
+    y += lineH;
+    if (y > row.y + row.h - 2) break;
+  }
+  ctx.restore();
+  ctx.textAlign = 'left';
+}
+
+// Cross-row vertical lines for setting changes — drop a dashed violet
+// line at every settings_change ts, spanning ALL row slots beneath the
+// axis. Hover sets a tooltip with old → new transition info.
+function drawSettingsChangeLines(ctx) {
+  const layout = rowLayout();
+  const yTop = layout.axis.h;
+  const yBot = layout.axis.h + (layout.totalHeight - layout.axis.h);
+  const tL = leftEdgeShowSec();
+  const tR = rightEdgeShowSec();
+  const tsL = state.t0 + tL;
+  const tsR = state.t0 + tR;
+
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  for (const c of buffers.settings_changes) {
+    if (c.ts < tsL || c.ts > tsR) continue;
+    const xx = showSecToX(c.ts - state.t0);
+    if (xx < LABEL_GUTTER_PX || xx > state.width) continue;
+    ctx.strokeStyle = 'rgba(154, 123, 209, 0.55)';
+    ctx.beginPath();
+    ctx.moveTo(xx, yTop);
+    ctx.lineTo(xx, yBot);
+    ctx.stroke();
+    // Top tag
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(154, 123, 209, 0.85)';
+    ctx.font = '8px "SF Mono", Menlo, Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('⚙', xx + 2, yTop + 2);
+    ctx.setLineDash([4, 3]);
+  }
+  ctx.restore();
+  ctx.setLineDash([]);
+}
+
+// Single dispatcher — keeps render() small and gives every row drawer
+// the same uniform contract (ctx + row-layout entry).
+function dispatchRowDrawers(ctx) {
+  const layout = rowLayout();
+  for (const row of layout.rows) {
+    switch (row.id) {
+      case 'script':     drawRow_scriptRibbon(ctx, row); break;
+      case 'cascade':    drawRow_cascade(ctx, row); break;
+      case 'confidence': drawRow_confidence(ctx, row); break;
+      case 'pace':       drawRow_pace(ctx, row); break;
+      case 'audio':      drawRow_audio(ctx, row); break;
+      case 'settings':   drawRow_settings(ctx, row); break;
+    }
+  }
+}
+
+function render() {
+  if (!state.ctx) return;
+  const { ctx, width, height } = state;
+
+  // Clear
+  ctx.fillStyle = '#0d0d18';
+  ctx.fillRect(0, 0, width, height);
+
+  drawRowSlots(ctx);
+  drawGrid(ctx);
+  drawAxis(ctx);
+
+  // Phase 2 — populate each row's chart area.
+  dispatchRowDrawers(ctx);
+
+  // Pre-show washout across all row slots (left of t0 = 0). Drawn
+  // after row content so it tints whatever a drawer might have painted
+  // there. Drawn before settings/playhead so those stay sharp.
+  drawPreShowWashout(ctx);
+
+  // Cross-row vertical lines for setting changes — drawn AFTER all rows so
+  // they cut through the entire chart stack and stay visible above scatter.
+  drawSettingsChangeLines(ctx);
+
+  drawMarks(ctx);
+  drawPlayhead(ctx);
+
+  // Update header live values
+  updateHeaderTick();
+}
+
+function drawPreShowWashout(ctx) {
+  if (state.t0 === null) return;
+  const left = leftEdgeShowSec();
+  if (left >= 0) return;
+  const layout = rowLayout();
+  const xZero = LABEL_GUTTER_PX + (0 - left) * pxPerSec();
+  if (xZero <= LABEL_GUTTER_PX) return;
+  ctx.fillStyle = 'rgba(20, 20, 30, 0.55)';
+  ctx.fillRect(LABEL_GUTTER_PX, layout.axis.h, xZero - LABEL_GUTTER_PX,
+               layout.totalHeight - layout.axis.h);
+}
+
+function renderLoop() {
+  render();
+  requestAnimationFrame(renderLoop);
+}
+
+/* -----------------------------------------------------------------
+   6. Drag-to-scroll & zoom
+   -----------------------------------------------------------------
+   Mouse-down inside the canvas captures the start position. While
+   dragging, we translate scrubOffsetSec by the inverse of dx/pxPerSec.
+   On mouse-up: if we WERE at the live edge before drag started AND
+   we ended at the live edge (within 0.5s), stay live; otherwise lock
+   into scrub mode. Double-click on canvas returns to live.
+*/
+function onMouseDown(ev) {
+  if (ev.button !== 0) return;
+  const rect = state.canvas.getBoundingClientRect();
+  const x = ev.clientX - rect.left;
+  if (x < LABEL_GUTTER_PX) return; // ignore drags on the gutter
+  state.dragStartX = ev.clientX;
+  // Capture NOW (playhead position) at drag-start. The centered playhead
+  // means scrubOffsetSec is the show-clock value at the canvas center.
+  state.dragStartScrubSec = nowShowSec();
+  state.wasAtLiveEdge = !state.scrubMode;
+  state.canvas.parentElement.classList.add('dragging');
+  // The moment we start dragging we enter scrub mode (so the playhead freezes).
+  state.scrubMode = true;
+  state.scrubOffsetSec = state.dragStartScrubSec;
+}
+
+function onMouseMove(ev) {
+  // Hover tooltip (always)
+  updateHoverInfo(ev);
+  if (state.dragStartX === null) return;
+  const dx = ev.clientX - state.dragStartX;
+  // Dragging right (positive dx) should reveal the past = scrubOffset decreases.
+  state.scrubOffsetSec = state.dragStartScrubSec - dx / pxPerSec();
+  // Don't let user scroll past t0 (left edge) or past now+small buffer (right edge)
+  if (state.t0 !== null && state.latestTs !== null) {
+    // Live edge derived from the SAME formula as rightEdgeShowSec — keep
+    // them consistent so "was at edge?" comparisons work after we fix the
+    // monotonic-vs-epoch bug.
+    const wallDelta = state.latestTsLocalAt
+      ? Math.max(0, (Date.now() / 1000) - state.latestTsLocalAt)
+      : 0;
+    const liveNow = (state.latestTs - state.t0) + wallDelta;
+    state.scrubOffsetSec = Math.max(visibleWindowSec(), Math.min(state.scrubOffsetSec, liveNow));
+  }
+}
+
+function onMouseUp() {
+  if (state.dragStartX === null) return;
+  state.canvas.parentElement.classList.remove('dragging');
+  // If we were at live edge and we're back at live edge (within tolerance), unfreeze.
+  if (state.t0 !== null && state.latestTs !== null) {
+    const wallDelta = state.latestTsLocalAt
+      ? Math.max(0, (Date.now() / 1000) - state.latestTsLocalAt)
+      : 0;
+    const liveNow = (state.latestTs - state.t0) + wallDelta;
+    if (state.wasAtLiveEdge && Math.abs(state.scrubOffsetSec - liveNow) < 0.5) {
+      state.scrubMode = false;
+    }
+  }
+  state.dragStartX = null;
+  state.dragStartScrubSec = null;
+}
+
+function onDoubleClick(ev) {
+  // Double-click anywhere returns to live edge
+  state.scrubMode = false;
+  state.dragStartX = null;
+}
+
+function setZoom(z) {
+  if (!ZOOM_LEVELS[z]) return;
+  state.zoom = z;
+  for (const btn of document.querySelectorAll('#zoom-group button')) {
+    btn.classList.toggle('active', btn.dataset.zoom === z);
+  }
+}
+
+function updateHoverInfo(ev) {
+  const rect = state.canvas.getBoundingClientRect();
+  const x = ev.clientX - rect.left;
+  const y = ev.clientY - rect.top;
+  const info = document.getElementById('hover-info');
+  if (x < LABEL_GUTTER_PX || state.t0 === null) {
+    info.style.display = 'none';
+    return;
+  }
+  const ts = xToTime(x);
+  const showSec = ts - state.t0;
+
+  // Setting-change tooltip: if the cursor is within ±4px of a settings
+  // change vertical line, show the transition. This is the killer
+  // feature — Joris bumps a slider, hovers the resulting line, sees
+  // exactly what changed and when.
+  let nearestChange = null;
+  let nearestDx = 5; // require <5px to trigger
+  for (const c of buffers.settings_changes) {
+    const cx = timeToX(c.ts);
+    if (isNaN(cx)) continue;
+    const dx = Math.abs(cx - x);
+    if (dx < nearestDx) {
+      nearestDx = dx;
+      nearestChange = c;
+    }
+  }
+  if (nearestChange) {
+    const t = new Date(nearestChange.ts * 1000);
+    const hh = String(t.getHours()).padStart(2, '0');
+    const mm = String(t.getMinutes()).padStart(2, '0');
+    const ss = String(t.getSeconds()).padStart(2, '0');
+    const oldV = nearestChange.old !== undefined ? nearestChange.old : '?';
+    info.textContent = `⚙ ${nearestChange.key}: ${oldV} → ${nearestChange.new} at ${hh}:${mm}:${ss}`;
+  } else if (showSec < 0) {
+    info.textContent = `before show start (t-${Math.abs(showSec).toFixed(1)}s)`;
+  } else {
+    info.textContent = `show ${fmtShowClock(showSec)}`;
+  }
+  // Keep tooltip inside the viewport — flip to left when near right edge.
+  const tipW = 220, tipH = 22;
+  let tx = x + 12;
+  let ty = y + 12;
+  if (tx + tipW > state.width) tx = x - tipW - 6;
+  if (ty + tipH > state.height + (state.height ? 0 : 0)) ty = y - tipH - 6;
+  info.style.left = tx + 'px';
+  info.style.top  = ty + 'px';
+  info.style.display = 'block';
+}
+
+function onMouseLeave() {
+  document.getElementById('hover-info').style.display = 'none';
+  // Don't drop drag state on leave — let user scroll back in.
+}
+
+/* -----------------------------------------------------------------
+   7. WebSocket handling
+   -----------------------------------------------------------------
+   Connects to ws://<host>:<port>/ws (same endpoint as operator panel).
+   We parse only the message types we care about for the cockpit.
+*/
+function wsUrl() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws`;
+}
+
+function connectWS() {
+  if (state.mock) return; // no WS in mock mode
+  try {
+    state.ws = new WebSocket(wsUrl());
+  } catch (e) {
+    console.error('WS construct failed', e);
+    scheduleReconnect();
+    return;
+  }
+  state.ws.addEventListener('open', () => {
+    state.connected = true;
+    updateLiveBadge();
+  });
+  state.ws.addEventListener('close', () => {
+    state.connected = false;
+    updateLiveBadge();
+    scheduleReconnect();
+  });
+  state.ws.addEventListener('error', () => {
+    // Will fire close shortly.
+  });
+  state.ws.addEventListener('message', (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    handleWSMessage(msg);
+  });
+}
+
+function scheduleReconnect() {
+  if (state.wsReconnectTimer) return;
+  state.wsReconnectTimer = setTimeout(() => {
+    state.wsReconnectTimer = null;
+    connectWS();
+  }, 2000);
+}
+
+function handleWSMessage(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  switch (msg.type) {
+    case 'state':
+      // Operator-panel welcome — pick up version/config but otherwise ignore.
+      if (msg.config) state.config = { ...state.config, ...msg.config };
+      if (msg.version) {
+        state.version = msg.version;
+        document.getElementById('version-tag').textContent = 'v' + msg.version;
+      }
+      // Show-clock origin: cockpit clock = 0 until SHOW_STARTED fires.
+      if (typeof msg.show_started_at === 'number') {
+        state.showStartedAt = msg.show_started_at;
+      }
+      break;
+    case 'telemetry_event': {
+      // {category: 'match_events'|..., event: {...}}
+      const cat = msg.category;
+      const ev = msg.event;
+      if (!cat || !ev || !buffers[cat]) return;
+      buffers[cat].push(ev);
+      if (typeof ev.ts === 'number') updateT0(ev.ts);
+      // Practical clock anchor (Joris 2026-05-05 evening): if SHOW_STARTED
+      // hasn't fired yet on the server (Step 3's heuristic needs 5
+      // monotonic matches near seg 0 — strict), the cockpit clock would
+      // stay at "00:00:00 (waiting)" forever. Instead: anchor on the
+      // FIRST match event we see. If SHOW_STARTED later fires, the
+      // server-side value will overwrite this in the next periodic tick.
+      if (cat === 'match_events' && state.showStartedAt === null
+          && typeof ev.ts === 'number') {
+        state.showStartedAt = ev.ts;
+        console.log('[cockpit] timer anchored on first match at ts=' + ev.ts);
+      }
+      break;
+    }
+    case 'telemetry_periodic': {
+      // {cascade: {...}, position: {...}, audio: {...}, overlay: {...}} — 1Hz samples
+      if (msg.cascade) {
+        buffers.cascade_series.push(msg.cascade);
+        if (typeof msg.cascade.ts === 'number') updateT0(msg.cascade.ts);
+      }
+      if (msg.position) {
+        buffers.position_series.push(msg.position);
+        if (typeof msg.position.ts === 'number') updateT0(msg.position.ts);
+      }
+      if (msg.audio) {
+        buffers.audio_series.push(msg.audio);
+        if (typeof msg.audio.ts === 'number') updateT0(msg.audio.ts);
+      }
+      if (msg.overlay) {
+        recordOverlayEvent(msg.overlay);
+      }
+      // Show-clock origin (Joris 2026-05-05 evening): clock = 0 until
+      // server reports SHOW_STARTED. Once anchored, the value stays
+      // constant for the rest of the session (Step 3 idempotence).
+      if (typeof msg.show_started_at === 'number') {
+        state.showStartedAt = msg.show_started_at;
+      }
+      break;
+    }
+    case 'setting': {
+      // Live slider change. Record into settings_changes for the strip row.
+      const ts = Date.now() / 1000;
+      buffers.settings_changes.push({ ts, key: msg.key, old: state.config[msg.key], new: msg.value });
+      state.config[msg.key] = msg.value;
+      updateT0(ts);
+      onSettingChange(msg.key, msg.value);
+      break;
+    }
+    default:
+      // ignore (subtitle, audio_level, expected, etc.)
+      break;
+  }
+}
+
+function onSettingChange(key, value) {
+  // Hook for Phase 2 — when match_threshold etc. changes, the threshold
+  // overlay on the confidence row should redraw. For now we just track it.
+  state.thresholds[key] = value;
+}
+
+/* -----------------------------------------------------------------
+   8. REST API
+   -----------------------------------------------------------------
+*/
+async function fetchJSON(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) throw new Error(`${path} → ${res.status}`);
+  return res.json();
+}
+
+async function backfillSession() {
+  if (state.mock) return;
+  try {
+    const data = await fetchJSON('/api/sessions/current');
+    if (data.session_id) {
+      state.sessionId = data.session_id;
+      document.getElementById('session-id').textContent = 'session: ' + data.session_id;
+    }
+    if (data.started_at) state.sessionStartedAt = data.started_at;
+    if (data.version) {
+      state.version = data.version;
+      document.getElementById('version-tag').textContent = 'v' + data.version;
+    }
+    if (data.config) state.config = { ...state.config, ...data.config };
+    // Pick up show_started_at if the server has it on disk (rare but
+    // possible if backfilling mid-session after a refresh)
+    if (typeof data.show_started_at === 'number') {
+      state.showStartedAt = data.show_started_at;
+    }
+    const tel = data.telemetry || {};
+    for (const cat of Object.keys(buffers)) {
+      if (cat === 'marks') continue;
+      const arr = tel[cat];
+      if (!Array.isArray(arr)) continue;
+      for (const e of arr) {
+        buffers[cat].push(e);
+        if (e && typeof e.ts === 'number') updateT0(e.ts);
+      }
+    }
+    // Fallback anchor on first match in backfill if SHOW_STARTED hasn't
+    // come through yet. Same logic as the live WS path.
+    if (state.showStartedAt === null && buffers.match_events.length > 0) {
+      const firstMatch = buffers.match_events[0];
+      if (firstMatch && typeof firstMatch.ts === 'number') {
+        state.showStartedAt = firstMatch.ts;
+        console.log('[cockpit] timer anchored on first match (backfill) at ts=' + firstMatch.ts);
+      }
+    }
+  } catch (e) {
+    console.warn('Backfill failed (server may not implement T5 yet):', e.message);
+    flash('Backfill failed — endpoints may not be implemented yet', 'error');
+  }
+}
+
+async function fetchThresholds() {
+  if (state.mock) return;
+  try {
+    const t = await fetchJSON('/api/thresholds');
+    state.thresholds = { ...state.thresholds, ...t };
+  } catch (e) {
+    // non-fatal
+  }
+}
+
+// Fetch the script segments (FR + EN). Used by the script ribbon.
+async function fetchScript() {
+  try {
+    const data = await fetchJSON('/script.json');
+    if (Array.isArray(data?.segments)) {
+      scriptData.segments = data.segments;
+      console.log(`[cockpit] script.json loaded: ${data.segments.length} segments`);
+    } else {
+      console.warn('[cockpit] script.json has no segments array', data);
+    }
+  } catch (e) {
+    console.warn('[cockpit] script.json fetch failed:', e.message);
+  }
+}
+
+// Defensive lazy-fetch: if the script wasn't loaded at bootstrap (e.g.,
+// cross-tab cache weirdness, network blip), try once more when something
+// actually needs it. Cached so we don't hammer the server on every render.
+let _lazyFetchInflight = false;
+async function ensureScriptLoaded() {
+  if (scriptData.segments && scriptData.segments.length > 0) return;
+  if (_lazyFetchInflight) return;
+  _lazyFetchInflight = true;
+  try { await fetchScript(); } finally { _lazyFetchInflight = false; }
+}
+
+// Fetch the empirical pace_table — segment → median elapsed seconds.
+// Used by both the script ribbon (lay out segs by empirical width)
+// and the live-pace overlay (dotted reference line).
+async function fetchPaceTable() {
+  try {
+    const data = await fetchJSON('/api/pace-table');
+    if (data?.pace_table) {
+      const table = {};
+      let maxT = 0;
+      for (const [k, v] of Object.entries(data.pace_table)) {
+        const idx = Number(k);
+        const t = Number(v);
+        if (!isNaN(idx) && !isNaN(t)) {
+          table[idx] = t;
+          if (t > maxT) maxT = t;
+        }
+      }
+      scriptData.paceTable = table;
+      scriptData.paceTotalS = maxT;
+      scriptData.ready = true;
+    }
+  } catch (e) {
+    // graceful fallback: ribbon will use uniform 7s/seg estimate
+    console.warn('/api/pace-table fetch failed (using uniform fallback):', e.message);
+  }
+}
+
+async function postGoto(targetSeg) {
+  return fetchJSON('/api/goto-expected', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_seg: targetSeg }),
+  });
+}
+
+async function postMark(ts, label) {
+  // Try /api/marks; fall back to local-only on 404/network error.
+  try {
+    return await fetchJSON('/api/marks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ts, label }),
+    });
+  } catch (e) {
+    return null; // caller falls back to local mark
+  }
+}
+
+/* -----------------------------------------------------------------
+   9. UI controls
+   -----------------------------------------------------------------
+*/
+function flash(message, kind = 'success') {
+  const el = document.getElementById('flash');
+  el.className = 'flash show ' + kind;
+  el.textContent = message;
+  clearTimeout(flash._t);
+  flash._t = setTimeout(() => { el.classList.remove('show'); }, 3500);
+}
+
+// Custom modal — returns a promise that resolves to {ok, value?}.
+// Replaces native prompt() and confirm() so the cockpit looks coherent
+// and never yanks focus to a browser-chrome dialog mid-show.
+function modal({ title, body, type = 'confirm', okText = 'OK', cancelText = 'Cancel', defaultValue = '' }) {
+  return new Promise((resolve) => {
+    const back = document.getElementById('modal-backdrop');
+    const titleEl = document.getElementById('modal-title');
+    const bodyEl = document.getElementById('modal-body');
+    const inputEl = document.getElementById('modal-input');
+    const okBtn = document.getElementById('modal-ok');
+    const cancelBtn = document.getElementById('modal-cancel');
+    titleEl.textContent = title || '';
+    bodyEl.innerHTML = body || '';
+    okBtn.textContent = okText;
+    cancelBtn.textContent = cancelText;
+    if (type === 'prompt') {
+      inputEl.style.display = 'block';
+      inputEl.value = defaultValue;
+      setTimeout(() => inputEl.focus(), 30);
+    } else {
+      inputEl.style.display = 'none';
+    }
+    back.classList.add('show');
+    function cleanup() {
+      back.classList.remove('show');
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      back.onclick = null;
+      inputEl.onkeydown = null;
+      window.removeEventListener('keydown', escHandler);
+    }
+    function escHandler(ev) {
+      if (ev.key === 'Escape') { cleanup(); resolve({ ok: false }); }
+    }
+    okBtn.onclick = () => {
+      const v = type === 'prompt' ? inputEl.value : null;
+      cleanup();
+      resolve({ ok: true, value: v });
+    };
+    cancelBtn.onclick = () => { cleanup(); resolve({ ok: false }); };
+    back.onclick = (ev) => { if (ev.target === back) { cleanup(); resolve({ ok: false }); } };
+    inputEl.onkeydown = (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        cleanup();
+        resolve({ ok: true, value: inputEl.value });
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        cleanup();
+        resolve({ ok: false });
+      }
+    };
+    window.addEventListener('keydown', escHandler);
+  });
+}
+
+function returnToLive() {
+  state.scrubMode = false;
+  state.dragStartX = null;
+  flash('Returned to live edge', 'success');
+}
+
+function togglePause() {
+  state.paused = !state.paused;
+  if (state.paused) {
+    // Capture nowSec at pause moment so the clock display freezes too.
+    state.nowSec = nowShowSec();
+    // Also capture the SERVER ts at pause moment (in monotonic clock
+    // domain, NOT including the wall-clock interpolation). This is what
+    // getCurrentDrift uses to filter position_series entries — without
+    // it, newly-arriving entries could still be ≤ pauseServerTs because
+    // pauseServerTs included a wall-delta projection AHEAD of any real
+    // entry. Bug Joris hit 2026-05-06: pause didn't freeze the GOTO
+    // button's expected_seg.
+    state.pauseServerTs = state.latestTs;  // server-monotonic ts of latest event seen
+  } else {
+    state.nowSec = null;
+    state.pauseServerTs = null;
+  }
+  // Joris (2026-05-06 night): pause = stop-the-world. Send the action
+  // to the server too, so it freezes audio matching AND the projection.
+  // Without this, the server kept advancing expected_seg during pause
+  // and on resume the cockpit jumped forward by the pause duration.
+  // Server-side handler (handle_operator_command) shifts all monotonic
+  // anchors forward on resume so the pause window is invisible.
+  if (state.ws && state.ws.readyState === WebSocket.OPEN && !state.mock) {
+    try {
+      state.ws.send(JSON.stringify({ action: 'pause' }));
+    } catch (_) { /* ignore — best-effort */ }
+  }
+  const btn = document.getElementById('btn-pause');
+  btn.textContent = state.paused ? '▶ Resume' : '⏸ Pause';
+  btn.classList.toggle('active', state.paused);
+  updateLiveBadge();
+}
+
+function getCurrentDrift() {
+  // Latest position_series entry → expected vs current_pos.
+  //
+  // When PAUSED, return the entry from the pause moment (not the latest
+  // one), so the GOTO button's FR preview, drift label, and expected
+  // segment all freeze together with the playhead. Without this, the
+  // button kept updating every 1Hz tick even while paused.
+  if (!buffers.position_series.length) return null;
+  let entry;
+  if (state.paused && state.pauseServerTs !== null) {
+    // Find latest position_series entry with ts <= pauseServerTs.
+    // pauseServerTs is the server-monotonic ts of the latest event
+    // seen at PAUSE-CLICK MOMENT. Newly-arriving entries (ts > that)
+    // are filtered out, so the GOTO button stays frozen.
+    entry = null;
+    for (let i = buffers.position_series.length - 1; i >= 0; i--) {
+      const e = buffers.position_series[i];
+      if (typeof e.ts === 'number' && e.ts <= state.pauseServerTs) {
+        entry = e;
+        break;
+      }
+    }
+    // Edge case: if no entry is at-or-before the pause moment (rare,
+    // means buffer was emptied somehow), fall back to first entry.
+    if (entry === null) entry = buffers.position_series[0];
+  } else {
+    entry = buffers.position_series[buffers.position_series.length - 1];
+  }
+  // expected can be null when show isn't anchored yet on the server.
+  if (entry.pos === undefined || entry.pos === null) return null;
+  const expected = (entry.expected === undefined || entry.expected === null)
+    ? null : entry.expected;
+  const drift = expected === null ? null : (expected - entry.pos);
+  return { pos: entry.pos, expected, drift };
+}
+
+// Joris's spec (2026-05-05 evening): GOTO Expected fires instantly,
+// no confirm dialog. It's supposed to be quick. If there's no expected
+// position available (show not anchored yet), flash an error and bail.
+async function confirmGoto() {
+  const d = getCurrentDrift();
+  if (!d || d.expected === null) {
+    flash('No expected position yet — show may not be anchored', 'error');
+    return;
+  }
+  if (state.mock) {
+    flash(`[MOCK] Would jump to seg ${d.expected}`, 'success');
+    return;
+  }
+  postGoto(d.expected)
+    .then(resp => {
+      if (resp && resp.ok) flash(`Jumped to seg ${resp.goto}`, 'success');
+      else flash('Goto returned: ' + JSON.stringify(resp), 'error');
+    })
+    .catch(err => flash('Goto failed: ' + err.message, 'error'));
+}
+
+async function addMark() {
+  const r = await modal({
+    title: '📍 Mark moment',
+    body: 'Label for this mark — short notes work best (e.g. "stumble", "long pause", "audience laugh").',
+    type: 'prompt',
+    okText: 'Save',
+    cancelText: 'Cancel',
+    defaultValue: '',
+  });
+  if (!r.ok) return;
+  const label = (r.value || '').trim() || 'mark';
+  const ts = Date.now() / 1000;
+  buffers.marks.push({ ts, label });
+  updateT0(ts);
+  if (!state.mock) {
+    postMark(ts, label).then(resp => {
+      if (resp === null) flash('Mark saved locally (no /api/marks endpoint yet)', 'success');
+      else flash('Mark saved on server', 'success');
+    });
+  } else {
+    flash('[MOCK] Mark added at ' + fmtShowClock(ts - state.t0), 'success');
+  }
+}
+
+function downloadSnapshot() {
+  if (state.mock || state.sessionId === '—') {
+    // Build a client-side blob for mock or pre-session.
+    const blob = new Blob([JSON.stringify({
+      session_id: state.sessionId,
+      version: state.version,
+      config: state.config,
+      telemetry: buffers,
+    }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cockpit-snapshot-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    flash('Snapshot downloaded (client-side)', 'success');
+    return;
+  }
+  // Real mode: trigger server-side download
+  window.location.href = `/api/sessions/${encodeURIComponent(state.sessionId)}?download=1`;
+}
+
+function updateLiveBadge() {
+  const el = document.getElementById('live-badge');
+  if (state.paused) {
+    el.textContent = 'PAUSED';
+    el.className = 'live-badge paused';
+  } else if (state.mock) {
+    el.textContent = 'MOCK';
+    el.className = 'live-badge paused';
+  } else if (!state.connected) {
+    el.textContent = 'OFFLINE';
+    el.className = 'live-badge disconnected';
+  } else {
+    el.textContent = 'LIVE';
+    el.className = 'live-badge';
+  }
+}
+
+// Update header clock + GOTO button label every render frame (cheap).
+function updateHeaderTick() {
+  const clockEl = document.getElementById('show-clock');
+  if (state.showStartedAt === null) {
+    // Show hasn't started yet — display 0:00, NOT the 493527:04:53
+    // bug we used to have when mixing wall clock with monotonic ts.
+    clockEl.innerHTML = '00:00:00 <span class="total">/ ~01:15:00 (waiting)</span>';
+  } else {
+    // Use nowShowSec() (NOT rightEdgeShowSec) — the centered playhead
+    // means the right edge is in the future. Header clock is the
+    // playhead position = NOW.
+    const showSec = nowShowSec();
+    clockEl.innerHTML = `${fmtShowClock(showSec)} <span class="total">/ ~01:15:00</span>`;
+  }
+  // GOTO label
+  const d = getCurrentDrift();
+  const btn = document.getElementById('btn-goto');
+  const headEl = btn.querySelector('.goto-head');
+  const frEl = btn.querySelector('.goto-fr');
+  if (d && d.expected !== null && d.drift !== null) {
+    const sign = d.drift > 0 ? '+' : '';
+    // Drift in minutes — use empirical pace_table when possible, else
+    // fall back to the rough 3s/seg estimate.
+    let approxMin;
+    if (scriptData.paceTable) {
+      const tCur = empiricalTimeForSeg(d.pos);
+      const tExp = empiricalTimeForSeg(d.expected);
+      approxMin = ((tExp - tCur) / 60).toFixed(1);
+    } else {
+      approxMin = (Math.abs(d.drift) * 3 / 60).toFixed(1);
+    }
+    if (headEl) headEl.textContent = `🎯 Jump to seg ${d.expected} — drift ${sign}${d.drift} (${approxMin} min)`;
+    // FR text from the loaded script. Show what the operator is about
+    // to commit to so they can sanity-check before clicking.
+    let frText = '';
+    if (scriptData.segments && scriptData.segments[d.expected]) {
+      frText = scriptData.segments[d.expected].fr || '';
+    } else {
+      // Lazy-fetch on demand — fixes the "cockpit never fetched
+      // /script.json" bug Joris hit (cross-tab cache or blank load).
+      ensureScriptLoaded();
+    }
+    if (frEl) frEl.textContent = frText || '(loading script…)';
+    btn.disabled = (d.drift === 0);
+  } else if (d) {
+    // Have position but no expected (show not anchored yet) — disable
+    if (headEl) headEl.textContent = `🎯 GOTO Expected (no anchor — pos ${d.pos})`;
+    if (frEl) frEl.textContent = '(waiting for show anchor — at least 3 successful matches needed)';
+    btn.disabled = true;
+  } else {
+    if (headEl) headEl.textContent = '🎯 GOTO Expected (—)';
+    if (frEl) frEl.textContent = '(no telemetry yet)';
+    btn.disabled = true;
+  }
+}
+
+/* -----------------------------------------------------------------
+   10. Mock data generator
+   -----------------------------------------------------------------
+   Generates ~5 minutes of synthetic data so ?mock=1 renders meaningfully
+   even without server endpoints. Backdates t0 by 5 minutes.
+*/
+function generateMockData() {
+  const nowEpoch = Date.now() / 1000;
+  const t0 = nowEpoch - 5 * 60; // 5 minutes ago
+  state.t0 = t0;
+  // Simulate SHOW_STARTED having fired ~30s after the first event so
+  // the cockpit's clock origin is meaningful in mock mode. Without this,
+  // mock would show "00:00:00 (waiting)" forever per Joris's spec.
+  state.showStartedAt = t0 + 30;
+  // Also seed latestTs so rightEdgeShowSec works without waiting for WS
+  state.latestTs = nowEpoch - 10;
+  state.latestTsLocalAt = Date.now() / 1000;
+
+  state.sessionId = 'mock_2026-05-05_19-36-28';
+  state.version = '5.7-mock';
+  document.getElementById('session-id').textContent = 'session: ' + state.sessionId;
+  document.getElementById('version-tag').textContent = 'v' + state.version;
+
+  // Match events every ~3.5s with jitter
+  let pos = 0;
+  for (let t = t0; t < nowEpoch - 10; t += 3.5 + Math.random() * 2 - 1) {
+    const tier = Math.random() < 0.7 ? 1 : (Math.random() < 0.85 ? 2 : 3);
+    const conf = tier === 1 ? 0.65 + Math.random() * 0.3 : tier === 2 ? 0.72 + Math.random() * 0.18 : 0.5 + Math.random() * 0.2;
+    pos += 1 + Math.floor(Math.random() * 2);
+    buffers.match_events.push({
+      ts: t,
+      mode: tier === 1 ? 'B' : (tier === 2 ? 'B2' : 'A'),
+      seg_idx: pos,
+      conf: +conf.toFixed(3),
+      skip: Math.floor(Math.random() * 3),
+      lat_ms: 80 + Math.random() * 120,
+      fr: '[mock segment ' + pos + ']',
+    });
+  }
+
+  // No-match events sprinkled in
+  for (let t = t0 + 30; t < nowEpoch - 10; t += 11 + Math.random() * 8) {
+    buffers.no_match_events.push({
+      ts: t,
+      streak: Math.floor(Math.random() * 4) + 1,
+      fr: '[mock heard text]',
+      lat_ms: 90 + Math.random() * 80,
+    });
+  }
+
+  // 1Hz cascade and position samples — vary the cascade streak so the
+  // visualisation actually crosses thresholds instead of hugging the
+  // baseline. Two synthetic "stress events" generate realistic spikes.
+  let expectedDrift = 0;
+  let streakRun = 0; // pretend matcher is in a no-match streak
+  for (let t = t0; t < nowEpoch; t += 1) {
+    const elapsed = t - t0;
+    // Background hum — small wobble around 0–2.
+    let cascadeStreak = Math.max(0, Math.floor(Math.random() * 3));
+    // Stress event A: a slow tier-2 climb at ~75–95s
+    if (elapsed >= 75 && elapsed <= 95) {
+      cascadeStreak = Math.min(15, Math.floor((elapsed - 75) * 0.8) + Math.floor(Math.random()*2));
+    }
+    // Stress event B: emergency at ~140–160s (peak ~28)
+    if (elapsed >= 140 && elapsed <= 160) {
+      cascadeStreak = Math.min(28, Math.floor((elapsed - 140) * 1.4) + 5 + Math.floor(Math.random()*2));
+    }
+    // Stress event C: late tier-2 climb at ~270–295s so the LIVE edge of
+    // the mock session always shows a recovering matcher — without this,
+    // the overlay is invisible at LIVE (correct per spec, but defeats
+    // the purpose of the screenshot test).
+    if (elapsed >= 270 && elapsed <= 295) {
+      cascadeStreak = Math.min(14, Math.floor((elapsed - 270) * 0.65) + Math.floor(Math.random()*2));
+    }
+    buffers.cascade_series.push({ ts: t, streak: cascadeStreak });
+    expectedDrift += (Math.random() - 0.45) * 0.3;
+    const livePos = Math.floor(elapsed / 3.5);
+    const expected = livePos + Math.floor(expectedDrift);
+    buffers.position_series.push({
+      ts: t,
+      pos: livePos,
+      expected,
+      source: Math.random() < 0.6 ? 'live' : 'empirical',
+      conf: 0.5 + Math.random() * 0.4,
+    });
+  }
+
+  // Phase 4 — synthesize overlay events from the cascade series we
+  // just built. The server's overlay logic per spec is:
+  //   * Tier 1 (cascade < 3):  tight box around current_pos
+  //   * Tier 2 (cascade ≥ 3):  wider box around current_pos, halfwidth
+  //                            grows segment-by-segment with misses
+  //   * Tier 3 (cascade ≥ 25): box CENTER jumps to expected_seg,
+  //                            halfwidth grows segment-by-segment
+  // We rebuild that here off the synthetic cascade samples so the
+  // visual demos all three tiers and the snap-shut on match.
+  for (let i = 0; i < buffers.cascade_series.length; i++) {
+    const c = buffers.cascade_series[i];
+    const ps = buffers.position_series[i] || buffers.position_series[buffers.position_series.length - 1];
+    if (!ps) continue;
+    const cur = typeof ps.pos === 'number' ? ps.pos : 0;
+    const exp = typeof ps.expected === 'number' ? ps.expected : cur;
+    const streak = c.streak || 0;
+    let tier, anchor, halfwidth, center, expected_seg;
+    if (streak >= 25) {
+      tier = 'tier3';
+      anchor = 'expected_seg';
+      // Halfwidth grows seg-by-seg past the emergency threshold.
+      halfwidth = 6 + (streak - 25);
+      center = exp;
+      expected_seg = exp;
+    } else if (streak >= 3) {
+      tier = 'tier2';
+      anchor = 'current_pos';
+      // Halfwidth ramps from ~3 at streak=3 toward ~10 at streak=25.
+      halfwidth = 3 + Math.floor((streak - 3) * 0.4);
+      center = cur;
+      expected_seg = null;
+    } else {
+      tier = 'tier1';
+      anchor = 'current_pos';
+      halfwidth = 1;
+      center = cur;
+      expected_seg = null;
+    }
+    buffers.overlays.push({
+      ts: c.ts,
+      tier,
+      anchor,
+      lower: Math.max(0, center - halfwidth),
+      upper: center + halfwidth,
+      no_match_count: streak,
+      expected_seg,
+    });
+  }
+
+  // A couple of rescue events
+  buffers.rescue_events.push({
+    ts: t0 + 90,
+    fired: true,
+    cascade: 12,
+    from_pos: 24,
+    to_pos: 38,
+    expected_seg: 38,
+    sim: 0.78,
+    pace_source: 'empirical',
+    pace_conf: 0.65,
+  });
+  buffers.rescue_events.push({
+    ts: t0 + 240,
+    fired: true,
+    cascade: 18,
+    from_pos: 67,
+    to_pos: 84,
+    expected_seg: 84,
+    sim: 0.81,
+    pace_source: 'live',
+    pace_conf: 0.72,
+  });
+
+  // Audio energy: 1Hz sin-wave-with-noise so the histogram has a
+  // visible heartbeat (above-threshold bars during "speech", below
+  // during "silence").
+  for (let t = t0; t < nowEpoch; t += 1) {
+    const phase = (t - t0) / 8;
+    const speechish = Math.sin(phase) > 0.3 ? 1 : 0;
+    const energy = speechish
+      ? 0.005 + Math.random() * 0.025
+      : 0.0005 + Math.random() * 0.002;
+    buffers.audio_series.push({ ts: t, energy: +energy.toFixed(5) });
+  }
+
+  // Settings changes — sprinkle several across the timeline so the
+  // sparkline strip shows actual movement and the cross-row vertical
+  // markers light up.
+  const sc = buffers.settings_changes;
+  sc.push({ ts: t0 + 30,  key: 'match_threshold',      old: 0.50, new: 0.55 });
+  sc.push({ ts: t0 + 70,  key: 'tier2_threshold',      old: 0.72, new: 0.70 });
+  sc.push({ ts: t0 + 120, key: 'energy_threshold',     old: 0.003, new: 0.005 });
+  sc.push({ ts: t0 + 160, key: 'tier2_max_skip',       old: 6,    new: 8 });
+  sc.push({ ts: t0 + 210, key: 'match_threshold',      old: 0.55, new: 0.50 });
+  sc.push({ ts: t0 + 245, key: 'match_window_forward', old: 15,   new: 20 });
+  sc.push({ ts: t0 + 280, key: 'min_speech_s',         old: 0.30, new: 0.40 });
+
+  // Failed rescue example
+  buffers.rescue_events.push({
+    ts: t0 + 150,
+    fired: false,
+    cascade: 26,
+    from_pos: 38,
+    to_pos: null,
+    expected_seg: 50,
+    sim: 0.42,
+    pace_source: 'live',
+    pace_conf: 0.30,
+  });
+
+  state.thresholds = {
+    match_threshold: 0.50,
+    tier2_threshold: 0.70,
+    tier2_max_skip: 8,
+    tier2_min_no_match_streak: 3,
+    match_window_forward: 20,
+    energy_threshold: 0.005,
+    EMERGENCY_THRESHOLD: 25,
+    EMERGENCY_MIN_CONF: 0.4,
+    EMERGENCY_MATCH_THRESHOLD: 0.55,
+    EMERGENCY_RANGE_HALFWIDTH: 30,
+  };
+  state.config = {
+    match_threshold: 0.50,
+    tier2_threshold: 0.70,
+    tier2_max_skip: 8,
+    match_window_forward: 20,
+    energy_threshold: 0.005,
+    min_speech_s: 0.40,
+  };
+
+  // The MOCK live-badge in the header is already loud enough — no
+  // need for a fixed overlay banner that covers chart content.
+  flash('Mock mode — synthetic 5-minute session loaded', 'success');
+}
+
+/* -----------------------------------------------------------------
+   11. Bootstrap
+   -----------------------------------------------------------------
+*/
+async function bootstrap() {
+  state.canvas = document.getElementById('cockpit-canvas');
+  state.ctx = state.canvas.getContext('2d');
+
+  // Resize observer
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+
+  // Mouse events on canvas
+  const wrap = document.getElementById('canvas-wrap');
+  wrap.addEventListener('mousedown', onMouseDown);
+  window.addEventListener('mousemove', onMouseMove);
+  window.addEventListener('mouseup', onMouseUp);
+  wrap.addEventListener('dblclick', onDoubleClick);
+  wrap.addEventListener('mouseleave', onMouseLeave);
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (ev) => {
+    if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA') return;
+    if (ev.code === 'Space') { ev.preventDefault(); togglePause(); }
+    else if (ev.key === '1') setZoom('30s');
+    else if (ev.key === '2') setZoom('2min');
+    else if (ev.key === '3') setZoom('10min');
+    else if (ev.key === 'Home') { state.scrubMode = false; }
+  });
+
+  if (state.mock) {
+    generateMockData();
+    // pace table is best-effort even in mock — falls back gracefully
+    await Promise.allSettled([fetchScript(), fetchPaceTable()]);
+  } else {
+    await Promise.allSettled([
+      backfillSession(),
+      fetchThresholds(),
+      fetchScript(),
+      fetchPaceTable(),
+    ]);
+    connectWS();
+  }
+
+  updateLiveBadge();
+  // Kick off render loop
+  requestAnimationFrame(renderLoop);
+}
+
+document.addEventListener('DOMContentLoaded', bootstrap);
+</script>
+</body>
+</html>

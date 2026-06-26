@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surtitles — Cockpit Mini</title>
+<style>
+  /* Design tokens — inherited from operator.html for visual consistency.
+     Spec: COCKPIT_MINI_V1_SPEC.md (Frontend changes / Tier coloring). */
+  :root {
+    --bg: #0a0a0f;
+    --surface: #14141e;
+    --border: #2a2a3a;
+    --text: #e0e0e8;
+    --text2: #6c6c80;
+    --text3: #44445c;
+    --green: #4cde80;
+    --yellow: #f0c040;
+    --red: #f04060;
+    --violet: #667eea;
+    /* Tier tints — VERY subtle, faint background bands. */
+    --tier1-tint: rgba(76, 222, 128, 0.06);
+    --tier2-tint: rgba(240, 192, 64, 0.08);
+    --tier3-tint: rgba(240, 64, 96, 0.10);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px;
+    gap: 12px;
+  }
+
+  .wrap { width: 100%; max-width: 720px; }
+
+  .title-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 8px;
+  }
+  h1 {
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    color: var(--text2);
+  }
+  .tier-pill {
+    font-size: 10px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--text2);
+    font-weight: 500;
+  }
+  .tier-pill[data-tier="tier1"] { color: var(--green); border-color: rgba(76,222,128,0.3); }
+  .tier-pill[data-tier="tier2"] { color: var(--yellow); border-color: rgba(240,192,64,0.3); }
+  .tier-pill[data-tier="tier3"] { color: var(--red); border-color: rgba(240,64,96,0.4); }
+
+  /* Zone A — current line block. Prev/next greyed; current bold. */
+  .lines {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 120px;
+  }
+  .line-prev, .line-next {
+    color: var(--text2);
+    opacity: 0.4;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .line-current-en {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 22px;
+    line-height: 1.3;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .line-current-fr {
+    font-size: 12px;
+    color: var(--text2);
+    line-height: 1.4;
+  }
+
+  /* Zone B — charts. */
+  .chart {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px 6px 12px;
+    margin-bottom: 14px;
+    position: relative;
+  }
+  .chart-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 10px;
+    color: var(--text2);
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .chart-value {
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .chart svg { display: block; width: 100%; height: 110px; }
+
+  .now-line  { stroke: var(--text3); stroke-width: 1; stroke-dasharray: 2 3; }
+  .axis-line { stroke: var(--text3); stroke-width: 0.5; opacity: 0.5; }
+
+  .past-path { fill: none; stroke: var(--text); stroke-width: 1.5; }
+
+  /* v2 forecast — dotted projection on the right half of each chart. */
+  .future-path { fill: none; stroke: var(--text); stroke-width: 1.5;
+                 stroke-dasharray: 3 3; opacity: 0.4; }
+  .future-guide { stroke-width: 1; opacity: 0.45; }
+  .future-guide[data-tier="tier1"] { stroke: var(--green); }
+  .future-guide[data-tier="tier2"] { stroke: var(--yellow); }
+  .future-guide[data-tier="tier3"] { stroke: var(--red); }
+
+  .match-dot { fill: var(--violet); }
+  .match-dot[data-tier="tier1"] { fill: var(--green); }
+  .match-dot[data-tier="tier2"] { fill: var(--yellow); }
+  .match-dot[data-tier="tier3"] { fill: var(--red); }
+
+  /* Zone C — GO TO CURRENT button. Disabled when expected_seg is null. */
+  .goto-btn {
+    margin-top: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.5px;
+    padding: 14px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+    width: 100%;
+    transition: all 0.15s;
+  }
+  .goto-btn:hover:not(:disabled) { background: #1c1c2a; border-color: var(--violet); }
+  .goto-btn:active:not(:disabled) { transform: translateY(1px); }
+  .goto-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+    color: var(--text2);
+  }
+
+  /* Footer / connection status. */
+  .footer {
+    margin-top: 18px;
+    color: var(--text3);
+    font-size: 10px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    display: flex;
+    gap: 14px;
+  }
+  .footer .ok  { color: var(--green); }
+  .footer .err { color: var(--red); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="title-row">
+    <h1>Cockpit · seg <span id="cur-seg" class="chart-value" style="font-size:13px">—</span></h1>
+    <div class="tier-pill" id="tier-pill" data-tier="tier1">tier 1 · ok</div>
+  </div>
+
+  <!-- Zone A: current line block (prev / current / next). -->
+  <div class="lines" id="current-line">
+    <div class="line-prev"     id="line-prev">—</div>
+    <div class="line-current-en" id="line-current-en">(silent)</div>
+    <div class="line-current-fr" id="line-current-fr"></div>
+    <div class="line-next"     id="line-next">—</div>
+  </div>
+
+  <!-- Zone B / chart 1: matcher confidence (Y-INVERTED). -->
+  <div class="chart" id="chart-conf">
+    <div class="chart-label">
+      <span>matcher confidence</span>
+      <span class="chart-value" id="conf-val">—</span>
+    </div>
+    <svg viewBox="0 0 720 110" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="conf-grad" x1="0" y1="0" x2="0" y2="1">
+          <!-- Top = "system relaxed" (low threshold, good). Bottom = "stress". -->
+          <stop offset="0%" stop-color="#4cde80" stop-opacity="0.10"/>
+          <stop offset="100%" stop-color="#f04060" stop-opacity="0.06"/>
+        </linearGradient>
+      </defs>
+      <rect class="tier-band" x="0" y="0" width="720" height="110" fill="url(#conf-grad)"/>
+      <line class="axis-line" x1="0" y1="20" x2="720" y2="20"/>
+      <line class="axis-line" x1="0" y1="90" x2="720" y2="90"/>
+      <line class="now-line" x1="360" y1="0" x2="360" y2="110"/>
+      <path class="past-path" id="conf-past"/>
+      <!-- v2: dotted forecast (x > NOW) + tier-transition guides. -->
+      <path class="future-path" id="conf-future"/>
+      <g id="conf-future-guides"></g>
+      <g id="conf-dots"></g>
+    </svg>
+  </div>
+
+  <!-- Zone B / chart 2: forward reach (Y-NORMAL). -->
+  <div class="chart" id="chart-reach">
+    <div class="chart-label">
+      <span>forward reach</span>
+      <span class="chart-value" id="reach-val">—</span>
+    </div>
+    <svg viewBox="0 0 720 110" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="reach-grad" x1="0" y1="0" x2="0" y2="1">
+          <!-- Top = "casting wider net" (stress). Bottom = "tight, good". -->
+          <stop offset="0%" stop-color="#f04060" stop-opacity="0.06"/>
+          <stop offset="100%" stop-color="#4cde80" stop-opacity="0.10"/>
+        </linearGradient>
+      </defs>
+      <rect class="tier-band" x="0" y="0" width="720" height="110" fill="url(#reach-grad)"/>
+      <line class="axis-line" x1="0" y1="20" x2="720" y2="20"/>
+      <line class="axis-line" x1="0" y1="90" x2="720" y2="90"/>
+      <line class="now-line" x1="360" y1="0" x2="360" y2="110"/>
+      <path class="past-path" id="reach-past"/>
+      <!-- v2: dotted forecast (x > NOW) + tier-transition guides. -->
+      <path class="future-path" id="reach-future"/>
+      <g id="reach-future-guides"></g>
+      <g id="reach-dots"></g>
+    </svg>
+  </div>
+
+  <!-- Zone C: GO TO CURRENT — disabled until expected_seg arrives. -->
+  <button class="goto-btn" id="goto-btn" disabled>GO TO CURRENT</button>
+
+  <div class="footer">
+    <span>cockpit mini v2</span>
+    <span id="conn-status" class="err">disconnected</span>
+    <span id="expected-readout">expected: —</span>
+  </div>
+</div>
+
+<script>
+  // ───────────────────────────────────────────────────────────────────
+  // Cockpit Mini v2 — frontend. Reads the same WebSocket as /operator
+  // (no new routes). Backend merges compute_cockpit_mini_payload fields
+  // into every type:expected broadcast. Spec: COCKPIT_MINI_V1_SPEC.md.
+  // ───────────────────────────────────────────────────────────────────
+
+  // Y-axis convention (Joris asked for INVERTED on confidence, NORMAL on
+  // reach):
+  //   • Confidence Y INVERTED — low threshold = top (relaxed); high
+  //     threshold = bottom (stressed). Stress points DOWN.
+  //   • Reach Y NORMAL — small reach = bottom (tight); large = top
+  //     (wider net). Stress points UP.
+  // Both stress directions move AWAY from baseline but opposite ways —
+  // both moving away = system in trouble. That's the whole layout.
+  const CONF_MIN = 0.40, CONF_MAX = 0.75;
+  const REACH_MIN = 0,    REACH_MAX = 100;
+
+  // X axis: 60s past + 30s forecast (v2 dotted right half).
+  const PAST_S = 60;
+  const FUTURE_S = 30;
+  const VIEW_W = 720;
+  const PX_PER_S = VIEW_W / (PAST_S + FUTURE_S);   // 8 px/s
+  const NOW_X = 360;                                // dead center
+  // Buffer kept ≤ PAST_S+5s, trimmed each tick → bounded, no leak.
+  const BUFFER_KEEP_S = PAST_S + 5;
+
+  // ─── v2 forecast — dynamic_tier* mirror constants ────────────────
+  // !! MAINTAINERS: these MIRROR server.py. If server-side
+  // dynamic_tier2_max_skip, dynamic_tier3_bounds,
+  // EMERGENCY_RANGE_HALFWIDTH, TIER3_FORWARD_FRACTION, or any tier
+  // floor (CFG.match_threshold, T2_BASE, T3_BASE) change, update
+  // HERE too — otherwise the dotted forecast diverges from matcher
+  // reality. T2_FLOOR / T3_FLOOR are the AT-ANCHOR floors; far
+  // candidates pay the Change C distance ramp (server-side only).
+  //
+  // !! Change B (2026-05-08) divergence: the server-side T3 halfwidth
+  // is now pace-proportional (live_pace × 1.5 × time_in_t3) when live
+  // pace is available; falls back to the fixed +1/tick formula
+  // otherwise. THIS frontend forecast keeps the FIXED formula because
+  // pace-proportional client-side mirroring would require sending
+  // {pace, last_match_ts} in the broadcast and re-doing the
+  // _compute_live_pace math in JS. Result: at fast actor pace the
+  // forecast UNDERESTIMATES T3 reach (visual cliff sits earlier than
+  // reality); at slow pace it OVERESTIMATES (cliff sits later). The
+  // forecast is a conservative GUIDE, not ground truth — the live
+  // overlay (driven by server payloads) is always correct.
+  const T1_FLOOR = 0.50;            // server: CFG["match_threshold"]
+  const T2_FLOOR = 0.55;            // server: T2_BASE (Change C, lowered 2026-05-09)
+  const T3_FLOOR = 0.55;            // server: T3_BASE (== EMERGENCY_MATCH_THRESHOLD)
+  const T1_REACH = 15;              // server: CFG["match_window_forward"]
+  const T2_REACH_BASE = 15;         // server: CFG["tier2_max_skip"] base (2026-05-11 Step 3: 6→15)
+  const T3_HALFWIDTH_BASE = 30;     // server: EMERGENCY_RANGE_HALFWIDTH
+  const T3_FORWARD_FRACTION = 0.75; // server: TIER3_FORWARD_FRACTION
+
+  // Pure mirror of dynamic_tier* math. Given the projected streak,
+  // return {tier, threshold, reach} the matcher WILL be at. Pace
+  // already factored in by the caller.
+  function projectAtStreak(streak, gates) {
+    if (streak < gates.tier2) {
+      return { tier: "tier1", threshold: T1_FLOOR, reach: T1_REACH };
+    }
+    if (streak < gates.tier3) {
+      // T2 reach grows 1/miss past gate; plateaus at tier3 boundary.
+      const growth = Math.min(streak - gates.tier2, gates.tier3 - gates.tier2);
+      return { tier: "tier2", threshold: T2_FLOOR, reach: T2_REACH_BASE + growth };
+    }
+    // T3 mirrors dynamic_tier3_bounds: 2*halfwidth*0.75 forward.
+    const halfwidth = T3_HALFWIDTH_BASE + (streak - gates.tier3);
+    return { tier: "tier3", threshold: T3_FLOOR,
+             reach: Math.round(2 * halfwidth * T3_FORWARD_FRACTION) };
+  }
+
+  function confY(v) {
+    // INVERTED: small v (0.40) → y=20 (top); large v (0.75) → y=90 (bottom).
+    const t = (Math.max(CONF_MIN, Math.min(CONF_MAX, v)) - CONF_MIN) / (CONF_MAX - CONF_MIN);
+    return 20 + t * (90 - 20);
+  }
+  function reachY(v) {
+    // NORMAL: small v (0) → y=90 (bottom); large v (100) → y=20 (top).
+    const t = (Math.max(REACH_MIN, Math.min(REACH_MAX, v)) - REACH_MIN) / (REACH_MAX - REACH_MIN);
+    return 90 - t * (90 - 20);
+  }
+  function xFromTOff(tOff) {
+    // tOff = seconds relative to NOW (negative = past, positive = future).
+    return NOW_X + tOff * PX_PER_S;
+  }
+
+  // ─── State ────────────────────────────────────────────────────────
+  // Buffer entry: {ts, min_conf, reach, tier, matched, current_seg,
+  // expected_seg, no_match_count, tier2_gate, tier3_gate,
+  // tick_estimate_s}. Trailing v2 fields drive the forecast off `latest`
+  // (older entries' v2 fields are unused but kept for schema uniformity).
+  let ws = null;
+  let scriptSegments = [];          // loaded from /script.json on page load
+  let buffer = [];
+  let latest = null;                // most recent payload (for the GOTO button)
+
+  // ─── DOM helpers ──────────────────────────────────────────────────
+  const $ = (id) => document.getElementById(id);
+  const linePrev      = $("line-prev");
+  const lineCurrentEn = $("line-current-en");
+  const lineCurrentFr = $("line-current-fr");
+  const lineNext      = $("line-next");
+  const tierPill      = $("tier-pill");
+  const curSegEl      = $("cur-seg");
+  const confValEl     = $("conf-val");
+  const reachValEl    = $("reach-val");
+  const gotoBtn       = $("goto-btn");
+  const connStatus    = $("conn-status");
+  const expectedReadout = $("expected-readout");
+
+  // ─── Current-line block ───────────────────────────────────────────
+  // Reads from the subtitle WS message (FR/EN of the matched line) AND
+  // current_seg (index for prev/next lookup into scriptSegments).
+  function renderCurrentLineFromSubtitle(en, fr) {
+    if (en) lineCurrentEn.textContent = en;
+    else    lineCurrentEn.textContent = "(silent)";
+    lineCurrentFr.textContent = fr || "";
+  }
+  function renderPrevNextFromIndex(curIdx) {
+    if (!Array.isArray(scriptSegments) || scriptSegments.length === 0) {
+      linePrev.textContent = "—";
+      lineNext.textContent = "—";
+      return;
+    }
+    // v2 polish: bookend placeholders so the operator sees an explicit
+    // "you're at start/end" rather than a dangling "—". Spec choice B.
+    if (curIdx <= 0) {
+      linePrev.textContent = "— start of show —";
+    } else {
+      const prev = scriptSegments[curIdx - 1];
+      linePrev.textContent = prev ? (prev.en || prev.fr || "—") : "—";
+    }
+    if (curIdx >= scriptSegments.length - 1) {
+      lineNext.textContent = "— end of show —";
+    } else {
+      const next = scriptSegments[curIdx + 1];
+      lineNext.textContent = next ? (next.en || next.fr || "—") : "—";
+    }
+  }
+
+  // ─── Tier pill ────────────────────────────────────────────────────
+  const TIER_LABEL = {
+    tier1: "tier 1 · ok",
+    tier2: "tier 2 · searching",
+    tier3: "tier 3 · rescue",
+  };
+  function renderTierPill(tier) {
+    const t = TIER_LABEL[tier] ? tier : "tier1";
+    tierPill.dataset.tier = t;
+    tierPill.textContent = TIER_LABEL[t];
+  }
+
+  // ─── Chart rendering ─────────────────────────────────────────────
+  // Past 60s on the left half (solid stroke); v2 forecast 30s on the
+  // right half (dotted, 0.4 opacity).
+  function buildPath(buf, valKey, yFn, nowTs) {
+    if (!buf.length) return "";
+    const parts = [];
+    for (const p of buf) {
+      const tOff = p.ts - nowTs;     // <0 past, 0 = NOW
+      if (tOff < -PAST_S) continue;  // off-screen left
+      if (tOff > 0) break;           // past stops at NOW
+      const x = xFromTOff(tOff);
+      const y = yFn(p[valKey]);
+      parts.push(`${parts.length === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    return parts.join(" ");
+  }
+
+  function buildDots(buf, valKey, yFn, nowTs) {
+    // Match dots: every tick where matched_recently=true, tier-coloured.
+    const out = [];
+    for (const p of buf) {
+      if (!p.matched) continue;
+      const tOff = p.ts - nowTs;
+      if (tOff < -PAST_S || tOff > 0) continue;
+      const x = xFromTOff(tOff);
+      const y = yFn(p[valKey]);
+      const t = TIER_LABEL[p.tier] ? p.tier : "tier1";
+      out.push(`<circle class="match-dot" data-tier="${t}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5"/>`);
+    }
+    return out.join("");
+  }
+
+  // ─── v2 forecast rendering ───────────────────────────────────────
+  // Project streak forward in 0.5s steps; plot (threshold, reach) on
+  // the dotted future path. Tier transitions emit a vertical guide at
+  // the destination tier's colour (operator looks at where we're HEADED).
+  function _projectStreakAt(tickNow, dt) {
+    const tickEst = Math.max(0.05, Number(tickNow.tick_estimate_s) || 0.6);
+    return (Number(tickNow.no_match_count) || 0) + dt / tickEst;
+  }
+  function _gatesFrom(t) { return { tier2: Number(t.tier2_gate) || 0, tier3: Number(t.tier3_gate) || 0 }; }
+  function buildFuturePath(tickNow, valFn, yFn) {
+    if (!tickNow) return "";
+    const gates = _gatesFrom(tickNow);
+    const parts = [];
+    for (let dt = 0; dt <= FUTURE_S + 0.001; dt += 0.5) {
+      const proj = projectAtStreak(_projectStreakAt(tickNow, dt), gates);
+      const x = xFromTOff(dt);
+      const y = yFn(valFn(proj));
+      parts.push(`${parts.length === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    return parts.join(" ");
+  }
+  function buildFutureGuides(tickNow) {
+    // Sample at 0.25s — enough resolution to land the guide ~1 frame off.
+    if (!tickNow) return "";
+    const gates = _gatesFrom(tickNow);
+    const out = [];
+    let lastTier = projectAtStreak(_projectStreakAt(tickNow, 0), gates).tier;
+    for (let dt = 0.25; dt <= FUTURE_S + 0.001; dt += 0.25) {
+      const proj = projectAtStreak(_projectStreakAt(tickNow, dt), gates);
+      if (proj.tier !== lastTier) {
+        const x = xFromTOff(dt);
+        out.push(`<line class="future-guide" data-tier="${proj.tier}" x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="110"/>`);
+        lastTier = proj.tier;
+      }
+    }
+    return out.join("");
+  }
+
+  function render() {
+    if (!latest) return;
+    const nowTs = latest.ts;
+    // Trim buffer to visible + safety window (no memory leak, ever).
+    while (buffer.length && (nowTs - buffer[0].ts) > BUFFER_KEEP_S) {
+      buffer.shift();
+    }
+
+    // Past paths (solid).
+    $("conf-past").setAttribute("d",  buildPath(buffer, "min_conf", confY, nowTs));
+    $("reach-past").setAttribute("d", buildPath(buffer, "reach",    reachY, nowTs));
+
+    // v2 dotted forecast paths + tier transition guides (same data both charts).
+    $("conf-future").setAttribute("d",  buildFuturePath(latest, p => p.threshold, confY));
+    $("reach-future").setAttribute("d", buildFuturePath(latest, p => p.reach,     reachY));
+    const guides = buildFutureGuides(latest);
+    $("conf-future-guides").innerHTML  = guides;
+    $("reach-future-guides").innerHTML = guides;
+
+    // Match dots.
+    $("conf-dots").innerHTML  = buildDots(buffer, "min_conf", confY, nowTs);
+    $("reach-dots").innerHTML = buildDots(buffer, "reach",    reachY, nowTs);
+
+    // Numeric readouts + tier pill + cur seg.
+    confValEl.textContent  = (latest.min_conf != null) ? latest.min_conf.toFixed(2) : "—";
+    reachValEl.textContent = (latest.reach    != null) ? `+${latest.reach}`         : "—";
+    curSegEl.textContent   = (latest.current_seg != null) ? latest.current_seg : "—";
+    renderTierPill(latest.tier);
+
+    // Prev/next from current_seg.
+    if (latest.current_seg != null) renderPrevNextFromIndex(latest.current_seg);
+
+    // GOTO button: enabled iff expected_seg is non-null (greyed pre-anchor).
+    if (latest.expected_seg == null) {
+      gotoBtn.disabled = true;
+      expectedReadout.textContent = "expected: —";
+    } else {
+      gotoBtn.disabled = false;
+      expectedReadout.textContent = `expected: seg ${latest.expected_seg}`;
+    }
+  }
+
+  // ─── WebSocket ────────────────────────────────────────────────────
+  // Mirrors operator.html: on close, wait 2s then reconnect; onerror
+  // just calls close() to trigger the same path.
+  function connect() {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const host  = window.location.host || "localhost:8765";
+    ws = new WebSocket(`${proto}//${host}/ws`);
+
+    ws.onopen = () => {
+      connStatus.textContent = "connected";
+      connStatus.className = "ok";
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+
+        // 'subtitle' / 'state' carry the current line FR/EN; 'state'
+        // also carries position on welcome (render prev/next early).
+        if (data.type === "subtitle" || data.type === "state") {
+          renderCurrentLineFromSubtitle(data.en, data.fr);
+          if (data.type === "state" && typeof data.position === "number") {
+            renderPrevNextFromIndex(data.position);
+            curSegEl.textContent = data.position;
+          }
+        }
+        if (data.type === "script" && Array.isArray(data.segments)) {
+          scriptSegments = data.segments;
+        }
+        // 'expected' = cockpit-mini heartbeat (compute_cockpit_mini_payload
+        // merged in). expected_seg can be null pre-show.
+        if (data.type === "expected") {
+          const tick = {
+            ts:           Number(data.ts) || (performance.now() / 1000),
+            min_conf:     Number(data.min_confidence_now ?? CONF_MIN),
+            reach:        Number(data.forward_reach_now ?? 0),
+            tier:         data.tier || "tier1",
+            matched:      Boolean(data.matched_recently),
+            current_seg:  (data.current_seg ?? null),
+            expected_seg: (data.expected_seg ?? null),
+            // v2 forecast primitives. Fallbacks keep the forecast quiet
+            // if the server didn't ship them (flat, no tier transitions).
+            no_match_count:   Number(data.no_match_count ?? 0),
+            tier2_gate:       Number(data.tier2_gate ?? 3),
+            tier3_gate:       Number(data.tier3_gate ?? 25),
+            tick_estimate_s:  Number(data.tick_estimate_s ?? 0.6),
+          };
+          buffer.push(tick);
+          latest = tick;
+          render();
+        }
+      } catch (_e) { /* ignore malformed */ }
+    };
+
+    ws.onclose = () => {
+      connStatus.textContent = "disconnected";
+      connStatus.className = "err";
+      setTimeout(connect, 2000);
+    };
+
+    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+  }
+
+  // ─── GO TO CURRENT button ─────────────────────────────────────────
+  // Sends {action:'goto', index:<seg>} — server-side
+  // handle_operator_command keys on `action` (the spec says `type` but
+  // the wire format is `action`; we mirror operator.html).
+  gotoBtn.addEventListener("click", () => {
+    if (gotoBtn.disabled || !latest || latest.expected_seg == null) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ action: "goto", index: latest.expected_seg }));
+  });
+
+  // ─── Bootstrap ────────────────────────────────────────────────────
+  // Fetch script once for prev/next resolution; open the WebSocket.
+  fetch("/script.json")
+    .then((r) => r.json())
+    .then((data) => { if (data && Array.isArray(data.segments)) scriptSegments = data.segments; })
+    .catch(() => { /* no-op; prev/next read "—" until script arrives */ });
+  connect();
+</script>
+</body>
+</html>

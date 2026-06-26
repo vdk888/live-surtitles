@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modifier le script — Surtitles</title>
+<!--
+  Script Editor v1 — Phase 1 (text edits only).
+  Spec: SCRIPT_EDITOR_V1_SPEC.md.
+
+  Operator opens this page from operator.html → "📝 Modifier script".
+  Each row exposes two textareas (FR + EN) for a segment. Dirty rows
+  are tracked in JS; "Sauvegarder" POSTs the dirty batch to
+  /api/script/edit and reloads to confirm. "Annuler" reverts dirty
+  fields to their originals (in-memory; no API call).
+
+  Phase 2 (split / merge) buttons are present per row but DISABLED in
+  this build — they're placeholders for the next ship.
+
+  Vanilla JS, no frameworks. Style tokens mirror operator.html /
+  cockpit-mini.html so the editor blends with the rest of the panel.
+-->
+<style>
+  :root {
+    --bg: #0a0a0f;
+    --surface: #14141e;
+    --border: #2a2a3a;
+    --text: #e0e0e8;
+    --text2: #8888a0;
+    --green: #4cde80;
+    --orange: #f0a040;
+    --red: #f04060;
+    --violet: #667eea;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    padding: 16px;
+  }
+
+  /* Sticky top bar — title, counters, action buttons. */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .topbar h1 { font-size: 18px; font-weight: 600; }
+  .topbar .meta {
+    color: var(--text2);
+    font-size: 11px;
+    font-family: monospace;
+  }
+  .topbar .spacer { flex: 1; }
+
+  button, .btn {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 16px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  button:hover:not(:disabled), .btn:hover:not(:disabled) {
+    background: #1e1e30;
+    border-color: var(--violet);
+  }
+  button:disabled, .btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  button.primary { border-color: var(--violet); color: var(--violet); }
+  button.primary:hover:not(:disabled) {
+    background: var(--violet); color: #fff;
+  }
+
+  #save-status {
+    font-size: 11px;
+    color: var(--text2);
+    font-family: monospace;
+  }
+  #save-status.ok { color: var(--green); }
+  #save-status.err { color: var(--red); }
+
+  /* Segment rows */
+  .seg-list { margin-top: 16px; }
+  .seg-row {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    transition: border-color 0.2s;
+  }
+  .seg-row.dirty { border-color: var(--orange); }
+  .seg-row .seg-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .seg-idx {
+    color: var(--text2);
+    font-family: monospace;
+    font-size: 11px;
+    min-width: 60px;
+  }
+  .seg-id-badge {
+    color: var(--text2);
+    font-family: monospace;
+    font-size: 10px;
+    background: #1a1a2e;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+  .dirty-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--orange);
+    display: none;
+  }
+  .seg-row.dirty .dirty-dot { display: inline-block; }
+  .seg-row .seg-header .spacer { flex: 1; }
+  .seg-row .struct-btn {
+    font-size: 10px;
+    padding: 4px 10px;
+    border-radius: 4px;
+  }
+
+  .seg-fields {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .seg-field label {
+    color: var(--text2);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    display: block;
+    margin-bottom: 4px;
+  }
+  .seg-field textarea {
+    width: 100%;
+    background: #0a0a0f;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    padding: 8px 10px;
+    font-family: Georgia, serif;
+    font-size: 13px;
+    line-height: 1.4;
+    resize: vertical;
+    min-height: 48px;
+  }
+  .seg-field textarea:focus {
+    outline: none;
+    border-color: var(--violet);
+  }
+  .seg-row.dirty .seg-field textarea {
+    border-color: var(--orange);
+  }
+
+  /* Loading + empty states */
+  #loading, #empty {
+    color: var(--text2);
+    text-align: center;
+    padding: 40px 0;
+    font-size: 13px;
+  }
+
+  /* WS-reload notice (warns when another client saved) */
+  #remote-warn {
+    display: none;
+    background: rgba(240, 160, 64, 0.12);
+    border: 1px solid var(--orange);
+    color: var(--orange);
+    padding: 8px 14px;
+    border-radius: 8px;
+    margin: 10px 0;
+    font-size: 12px;
+  }
+  /* 2026-05-11 — sticky restart-required banner. Cannot be dismissed.
+     Shown after any structural edit (split / merge); blocks all further
+     edits until the operator restarts the server. */
+  #restart-warn {
+    display: none;
+    position: sticky;
+    top: 56px;
+    z-index: 9;
+    background: rgba(240, 64, 96, 0.14);
+    border: 2px solid var(--red);
+    color: var(--red);
+    padding: 12px 16px;
+    border-radius: 8px;
+    margin: 10px 0;
+    font-size: 13px;
+    line-height: 1.5;
+    font-weight: 600;
+  }
+  #restart-warn code {
+    display: inline-block;
+    background: #0a0a0f;
+    border: 1px solid var(--red);
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12px;
+    color: #f8c0c8;
+    margin-top: 6px;
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>Modifier le script</h1>
+  <div class="meta" id="meta">— segments —</div>
+  <div id="dirty-counter" class="meta">0 modifications non sauvegardées</div>
+  <div class="spacer"></div>
+  <span id="save-status"></span>
+  <button id="btn-cancel" disabled>Annuler</button>
+  <button id="btn-save" class="primary" disabled>Sauvegarder (0)</button>
+</div>
+
+<div id="remote-warn">
+  Le script a été modifié par un autre client. Rechargement…
+</div>
+
+<div id="restart-warn">
+  &#9888; SERVEUR &Agrave; RED&Eacute;MARRER — Modifications structurelles enregistr&eacute;es.
+  Le serveur doit &ecirc;tre red&eacute;marr&eacute; pour prendre effet.
+  Dans le terminal du serveur :<br>
+  <code>kill -9 $(lsof -i :8765 | grep LISTEN | awk '{print $2}') &amp;&amp; python server.py</code>
+</div>
+
+<div id="loading">Chargement du script…</div>
+<div id="empty" style="display:none">Aucun segment chargé.</div>
+<div id="seg-list" class="seg-list"></div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────────
+// originals[idx] = {fr, en} — populated from /script.json on load.
+// Used to detect dirty rows (current value ≠ original).
+const originals = [];
+// dirty: Set of seg_idx whose current value diverges from originals.
+const dirty = new Set();
+// Set true while a save we initiated is in flight, so the WS
+// `script_updated` echo from our own save doesn't trigger the
+// "another client" reload warning.
+let savingNow = false;
+// 2026-05-11 — restart-required latch. Becomes true after any
+// structural edit (split / merge) the operator commits OR when the WS
+// welcome envelope reports the server already in this state. Cannot be
+// cleared from the UI — only a server restart clears it. While true,
+// ALL edit buttons (text Save + every per-row struct button) are
+// disabled so edits don't stack up un-applied.
+let restartRequired = false;
+
+// ── DOM helpers ────────────────────────────────────────────────────
+const $list = document.getElementById('seg-list');
+const $btnSave = document.getElementById('btn-save');
+const $btnCancel = document.getElementById('btn-cancel');
+const $dirtyCounter = document.getElementById('dirty-counter');
+const $meta = document.getElementById('meta');
+const $loading = document.getElementById('loading');
+const $empty = document.getElementById('empty');
+const $saveStatus = document.getElementById('save-status');
+const $remoteWarn = document.getElementById('remote-warn');
+const $restartWarn = document.getElementById('restart-warn');
+
+function setSaveStatus(msg, cls) {
+  $saveStatus.textContent = msg || '';
+  $saveStatus.className = cls || '';
+}
+
+function updateDirtyUi() {
+  const n = dirty.size;
+  $dirtyCounter.textContent = n + ' modification' + (n === 1 ? '' : 's') +
+                              ' non sauvegardée' + (n === 1 ? '' : 's');
+  // 2026-05-11 (revised): restart-required banner is purely informative.
+  // Save/Cancel remain available — operator may want to fill in a newly-
+  // created empty row (from split) or batch more edits before the
+  // restart. Banner persists until page reload after a real server
+  // restart.
+  $btnSave.disabled = (n === 0);
+  $btnCancel.disabled = (n === 0);
+  $btnSave.textContent = 'Sauvegarder (' + n + ')';
+}
+
+// 2026-05-11 (revised) — apply the restart-required state across the UI.
+// Idempotent. Shows the sticky banner. Banner is INFORMATIVE only —
+// operator can still do more splits/merges/text-edits between the first
+// structural edit and the server restart (the restart-required flag
+// just persists). Called both after a successful structural edit AND
+// from the WS welcome handler when the server reports it.
+function setRestartRequired(flag) {
+  restartRequired = !!flag;
+  if ($restartWarn) {
+    $restartWarn.style.display = restartRequired ? 'block' : 'none';
+  }
+  updateDirtyUi();
+}
+
+function autoResize(ta) {
+  // Minimal auto-resize: grow the textarea to fit content.
+  ta.style.height = 'auto';
+  ta.style.height = Math.max(48, ta.scrollHeight + 2) + 'px';
+}
+
+function recomputeDirty(idx) {
+  const taFr = document.getElementById('fr-' + idx);
+  const taEn = document.getElementById('en-' + idx);
+  if (!taFr || !taEn) return;
+  const orig = originals[idx];
+  const isDirty = (taFr.value !== orig.fr) || (taEn.value !== orig.en);
+  const row = document.getElementById('row-' + idx);
+  if (isDirty) {
+    dirty.add(idx);
+    row.classList.add('dirty');
+  } else {
+    dirty.delete(idx);
+    row.classList.remove('dirty');
+  }
+  updateDirtyUi();
+}
+
+function renderSegments(segments) {
+  $list.innerHTML = '';
+  originals.length = 0;
+  dirty.clear();
+  if (!segments || !segments.length) {
+    $loading.style.display = 'none';
+    $empty.style.display = 'block';
+    $meta.textContent = '0 segments';
+    updateDirtyUi();
+    return;
+  }
+  $meta.textContent = segments.length + ' segments';
+
+  // Build all rows in one detached fragment for layout perf.
+  const frag = document.createDocumentFragment();
+  const lastIdx = segments.length - 1;
+  segments.forEach((seg, idx) => {
+    originals.push({ fr: seg.fr || '', en: seg.en || '' });
+
+    const row = document.createElement('div');
+    row.className = 'seg-row';
+    row.id = 'row-' + idx;
+
+    const header = document.createElement('div');
+    header.className = 'seg-header';
+    // 2026-05-11 (revised): structural buttons enabled. Merge is
+    // disabled ONLY on the last row (no next neighbor). The restart-
+    // required banner is informative — operator can do multiple
+    // structural edits between the first one and the actual server
+    // restart.
+    const mergeDisabled = (idx === lastIdx);
+    const splitDisabled = false;
+    header.innerHTML =
+      '<span class="seg-idx">[seg ' + idx + ']</span>' +
+      '<span class="seg-id-badge">id ' + (seg.id != null ? seg.id : idx) + '</span>' +
+      '<span class="dirty-dot" title="Modification non sauvegardée"></span>' +
+      '<span class="spacer"></span>' +
+      '<button class="struct-btn" data-action="diviser" data-idx="' + idx + '"' +
+        (splitDisabled ? ' disabled' : '') +
+        ' title="Insérer une ligne vide après ce segment">Diviser ici</button>' +
+      '<button class="struct-btn" data-action="fusionner" data-idx="' + idx + '"' +
+        (mergeDisabled ? ' disabled' : '') +
+        ' title="' + (idx === lastIdx
+          ? 'Aucun segment suivant à fusionner'
+          : 'Fusionner avec le segment suivant') + '">Fusionner avec ↓</button>';
+    row.appendChild(header);
+
+    const fields = document.createElement('div');
+    fields.className = 'seg-fields';
+    fields.innerHTML =
+      '<div class="seg-field">' +
+        '<label>FR</label>' +
+        '<textarea id="fr-' + idx + '" data-idx="' + idx + '" data-field="fr"></textarea>' +
+      '</div>' +
+      '<div class="seg-field">' +
+        '<label>EN</label>' +
+        '<textarea id="en-' + idx + '" data-idx="' + idx + '" data-field="en"></textarea>' +
+      '</div>';
+    row.appendChild(fields);
+    frag.appendChild(row);
+  });
+  $list.appendChild(frag);
+
+  // Set initial values + bind input listeners. Setting .value AFTER
+  // append lets us call autoResize once the element has layout.
+  segments.forEach((seg, idx) => {
+    const taFr = document.getElementById('fr-' + idx);
+    const taEn = document.getElementById('en-' + idx);
+    taFr.value = seg.fr || '';
+    taEn.value = seg.en || '';
+    autoResize(taFr);
+    autoResize(taEn);
+    taFr.addEventListener('input', () => { autoResize(taFr); recomputeDirty(idx); });
+    taEn.addEventListener('input', () => { autoResize(taEn); recomputeDirty(idx); });
+  });
+
+  // 2026-05-11 — wire structural-edit buttons. Delegated click handler
+  // on the seg-list keeps us decoupled from re-renders.
+  $list.querySelectorAll('button.struct-btn').forEach((btn) => {
+    btn.addEventListener('click', onStructBtnClick);
+  });
+
+  $loading.style.display = 'none';
+  $empty.style.display = 'none';
+  updateDirtyUi();
+}
+
+// 2026-05-11 — structural edit click handler. Shows a confirm() with
+// the exact effect, POSTs to /api/script/{split|merge}, then on 200
+// flips the restart-required banner + disables further edits.
+async function onStructBtnClick(ev) {
+  const btn = ev.currentTarget;
+  const action = btn.dataset.action; // "diviser" | "fusionner"
+  const idx = parseInt(btn.dataset.idx, 10);
+  if (!Number.isInteger(idx)) return;
+  const isSplit = (action === 'diviser');
+  const isMerge = (action === 'fusionner');
+  if (!isSplit && !isMerge) return;
+
+  // Build a preview message so the operator knows EXACTLY what will
+  // happen on disk. Show the affected text snippets.
+  const orig = originals[idx] || { fr: '', en: '' };
+  let msg;
+  if (isSplit) {
+    msg =
+      'Diviser ici : insérer une ligne VIDE après le segment ' + idx + '.\n\n' +
+      'Le segment ' + idx + ' reste inchangé. Tous les segments suivants ' +
+      'décalent d\'une position vers le bas.\n\n' +
+      'NB: le serveur DEVRA être redémarré après cette opération.';
+  } else {
+    const next = originals[idx + 1] || { fr: '', en: '' };
+    msg =
+      'Fusionner le segment ' + idx + ' avec le ' + (idx + 1) + ' ?\n\n' +
+      '[seg ' + idx + ' FR]: ' + (orig.fr || '').slice(0, 80) + '\n' +
+      '[seg ' + (idx + 1) + ' FR]: ' + (next.fr || '').slice(0, 80) + '\n\n' +
+      'Le segment ' + (idx + 1) + ' sera supprimé.\n\n' +
+      'NB: le serveur DEVRA être redémarré après cette opération.';
+  }
+  if (!window.confirm(msg)) return;
+
+  const endpoint = isSplit ? '/api/script/split' : '/api/script/merge';
+  btn.disabled = true;
+  setSaveStatus(isSplit ? 'Division…' : 'Fusion…', '');
+  savingNow = true;
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seg_idx: idx }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setSaveStatus('Erreur : ' + (body.error || resp.status), 'err');
+      btn.disabled = false;
+      savingNow = false;
+      return;
+    }
+    setSaveStatus(
+      (isSplit ? 'Divisé' : 'Fusionné') +
+      ' — redémarrage requis (' + (body.n_segs || '?') + ' segments)',
+      'ok'
+    );
+    // Latch the restart-required UI state. Buttons + Save get disabled.
+    setRestartRequired(true);
+    // Reload the script so the layout matches the new on-disk state.
+    // (We don't touch in-memory state.segments server-side, but the
+    // FILE has changed, so loadScript() will paint the new rows.)
+    await loadScript();
+    setTimeout(() => { savingNow = false; }, 1500);
+  } catch (e) {
+    setSaveStatus('Erreur réseau : ' + e.message, 'err');
+    btn.disabled = false;
+    savingNow = false;
+  }
+}
+
+// ── Load script ────────────────────────────────────────────────────
+async function loadScript() {
+  $loading.style.display = 'block';
+  $empty.style.display = 'none';
+  setSaveStatus('');
+  try {
+    const resp = await fetch('/script.json', { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    renderSegments(data.segments || []);
+  } catch (e) {
+    $loading.textContent = 'Échec du chargement : ' + e.message;
+  }
+}
+
+// ── Cancel — revert dirty fields ───────────────────────────────────
+$btnCancel.addEventListener('click', () => {
+  if (dirty.size === 0) return;
+  // Snapshot then iterate so deletions don't mutate live iteration.
+  const dirtyList = Array.from(dirty);
+  dirtyList.forEach((idx) => {
+    const orig = originals[idx];
+    const taFr = document.getElementById('fr-' + idx);
+    const taEn = document.getElementById('en-' + idx);
+    if (taFr) { taFr.value = orig.fr; autoResize(taFr); }
+    if (taEn) { taEn.value = orig.en; autoResize(taEn); }
+    document.getElementById('row-' + idx).classList.remove('dirty');
+  });
+  dirty.clear();
+  updateDirtyUi();
+  setSaveStatus('Modifications annulées', '');
+});
+
+// ── Save — POST /api/script/edit ──────────────────────────────────
+$btnSave.addEventListener('click', async () => {
+  if (dirty.size === 0) return;
+  const edits = Array.from(dirty).sort((a, b) => a - b).map((idx) => ({
+    seg_idx: idx,
+    fr: document.getElementById('fr-' + idx).value,
+    en: document.getElementById('en-' + idx).value,
+  }));
+  $btnSave.disabled = true;
+  $btnCancel.disabled = true;
+  setSaveStatus('Sauvegarde…', '');
+  savingNow = true;
+  try {
+    const resp = await fetch('/api/script/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ edits: edits }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setSaveStatus('Erreur : ' + (body.error || resp.status), 'err');
+      $btnSave.disabled = false;
+      $btnCancel.disabled = false;
+      savingNow = false;
+      return;
+    }
+    // Update originals in-memory so the now-saved values are the new
+    // baseline. Clear dirty + UI flags.
+    edits.forEach((ed) => {
+      originals[ed.seg_idx] = { fr: ed.fr, en: ed.en };
+      const row = document.getElementById('row-' + ed.seg_idx);
+      if (row) row.classList.remove('dirty');
+    });
+    dirty.clear();
+    updateDirtyUi();
+    setSaveStatus('Sauvegardé (' + (body.saved || edits.length) + ')', 'ok');
+    setTimeout(() => { setSaveStatus(''); }, 3000);
+  } catch (e) {
+    setSaveStatus('Erreur réseau : ' + e.message, 'err');
+    $btnSave.disabled = false;
+    $btnCancel.disabled = false;
+  } finally {
+    // Brief delay before clearing the savingNow gate so the WS echo
+    // from our own save (which lands a tick after the HTTP response)
+    // doesn't trigger the "another client" warning.
+    setTimeout(() => { savingNow = false; }, 1500);
+  }
+});
+
+// ── WebSocket listener (parity with operator.html / cockpit-mini) ──
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws');
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    // 2026-05-11 — welcome envelope carries restart_required so a
+    // freshly-reloaded page picks up the pending-restart state.
+    if (msg.type === 'state' && msg.restart_required) {
+      setRestartRequired(true);
+    }
+    // 2026-05-11 — structural edit echo. Always latch the banner (even
+    // if it's our own echo) since the on-disk file definitely changed.
+    if (msg.type === 'script_structural_change') {
+      setRestartRequired(true);
+      // If this came from another client (not our own savingNow), reload
+      // so the UI reflects the new segment count.
+      if (!savingNow) {
+        loadScript();
+      }
+      return;
+    }
+    if (msg.type === 'script_updated' && !savingNow) {
+      // Another client modified the script — warn + reload (unless
+      // we're mid-save; that echo is our own).
+      if (dirty.size > 0) {
+        // Don't silently nuke the operator's pending edits.
+        $remoteWarn.style.display = 'block';
+        $remoteWarn.textContent =
+          'Le script a été modifié par un autre client. ' +
+          'Vos modifications en cours sont préservées — recharge manuelle après sauvegarde.';
+      } else {
+        $remoteWarn.style.display = 'block';
+        $remoteWarn.textContent =
+          'Le script a été modifié par un autre client. Rechargement…';
+        setTimeout(() => {
+          $remoteWarn.style.display = 'none';
+          loadScript();
+        }, 800);
+      }
+    }
+  };
+  ws.onclose = () => setTimeout(connectWS, 2000);
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+}
+
+// ── Boot ───────────────────────────────────────────────────────────
+loadScript();
+connectWS();
+</script>
+</body>
+</html>

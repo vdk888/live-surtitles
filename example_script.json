@@ -1,0 +1,30 @@
+{
+  "title": "My Play — Example Script",
+  "segments": [
+    {
+      "id": 1,
+      "fr": "Bienvenue dans ce théâtre.",
+      "en": "Welcome to this theatre."
+    },
+    {
+      "id": 2,
+      "fr": "Ce soir, nous vous présentons une histoire d'amour et de trahison.",
+      "en": "Tonight, we present a story of love and betrayal."
+    },
+    {
+      "id": 3,
+      "fr": "— Qui êtes-vous, monsieur ?",
+      "en": "— Who are you, sir?"
+    },
+    {
+      "id": 4,
+      "fr": "— Je suis celui que vous attendiez depuis si longtemps.",
+      "en": "— I am the one you have been waiting for all this time."
+    },
+    {
+      "id": 5,
+      "fr": "Le rideau tombe sur le premier acte.",
+      "en": "The curtain falls on the first act."
+    }
+  ]
+}

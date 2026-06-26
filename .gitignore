@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.venv/
+venv/
+env/
+.env
+
+# Large model/embedding artifacts (regenerate with tools/)
+*.npz
+models/bge-reranker-v2-m3/
+models/paraphrase-multilingual-MiniLM-L12-v2/
+
+# Runtime data
+logs/
+recordings/
+sessions/
+script-backups/
+
+# Production scripts (contain real script content)
+script.json
+script.v*.json
+script.cleaned.json
+pace_table.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Node (if any frontend tooling)
+node_modules/
+
+# Pytest
+.pytest_cache/
